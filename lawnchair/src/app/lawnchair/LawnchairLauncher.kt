@@ -292,6 +292,13 @@ class LawnchairLauncher : QuickstepLauncher() {
         super.onNewIntent(intent)
         // Metro: pressing Home while on Start scrolls back to the top, like the WP Start button.
         if (intent?.hasCategory(Intent.CATEGORY_HOME) == true) {
+            // Home pressed while an app was opening with the turnstile: the swing is stopped
+            // (the app isn't opened if it hadn't started yet) and everything swings back. Coming
+            // home from an app that was fully open is left to onResume (one return, not two).
+            if (!metroAwayInApp) {
+                metroAppList?.playReturn()
+                startView?.playReturn()
+            }
             if (metroAppList?.isOpen == true) {
                 // Home from the app list returns to Start (animated if we're on screen).
                 metroAppList?.close(animate = alreadyHome)
@@ -685,6 +692,11 @@ class LawnchairLauncher : QuickstepLauncher() {
             } else {
                 startView?.post { startView?.playComeBack() }
             }
+        } else {
+            // Back before the app fully took over (home pressed mid-swing, or as it ended): Pane
+            // never went to the background, but Start or the list may still be swung away.
+            metroAppList?.post { metroAppList?.playReturn() }
+            startView?.post { startView?.playReturn() }
         }
         metroAwayInApp = false
         restartIfPending()

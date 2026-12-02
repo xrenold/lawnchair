@@ -118,6 +118,8 @@ object Turnstile {
         val delays = delays(all, last)
         val finalView = last ?: delays.maxByOrNull { it.value }!!.key
         var launched = false
+        // Cut short (home pressed, or the return took over): the app isn't opened after all.
+        var cancelled = false
         val accel = AccelerateInterpolator(1.4f)
         all.forEach { v ->
             hinge(v)
@@ -132,14 +134,19 @@ object Turnstile {
                     val f = it.animatedFraction
                     applyOut(v, it.animatedValue as Float)
                     onFrame()
-                    if (v === finalView && !launched && f >= LAUNCH_AT) {
+                    if (v === finalView && !launched && !cancelled && f >= LAUNCH_AT) {
                         launched = true
                         onLaunch()
                     }
                 }
                 if (v === finalView) {
                     addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationCancel(animation: Animator) {
+                            cancelled = true
+                        }
+
                         override fun onAnimationEnd(animation: Animator) {
+                            if (cancelled) return
                             if (!launched) {
                                 launched = true
                                 onLaunch()

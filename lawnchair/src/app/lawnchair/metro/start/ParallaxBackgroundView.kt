@@ -62,7 +62,71 @@ class ParallaxBackgroundView(context: Context) : View(context) {
             }
         }
         dimBaked = false
+        frosted = null
         invalidate()
+    }
+
+    /**
+     * Glass style: the photo is drawn frosted. Only the tiles (windows onto it) show it; the
+     * black between them covers the rest. The frosted copy is made once, small (it's blurred,
+     * so a sixth of the size loses nothing), and scaled up smoothly when drawn.
+     */
+    var glass = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    private var frosted: Bitmap? = null
+
+    private fun frostedOf(src: Bitmap): Bitmap? {
+        frosted?.let { return it }
+        return runCatching {
+            val w = (src.width / 6).coerceAtLeast(8)
+            val h = (src.height / 6).coerceAtLeast(8)
+            val small = Bitmap.createScaledBitmap(src, w, h, true)
+            val px = IntArray(w * h)
+            small.getPixels(px, 0, w, 0, 0, w, h)
+            // Three box blurs come close to a soft (gaussian) blur.
+            repeat(3) { boxBlur(px, w, h, 4) }
+            val out = if (small.isMutable && small !== src) small else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            out.setPixels(px, 0, w, 0, 0, w, h)
+            out
+        }.getOrNull().also { frosted = it }
+    }
+
+    /** Box blur of radius [r], horizontal then vertical, in place. */
+    private fun boxBlur(px: IntArray, w: Int, h: Int, r: Int) {
+        val tmp = IntArray(px.size)
+        pass(px, tmp, w, h, r, horizontal = true)
+        pass(tmp, px, w, h, r, horizontal = false)
+    }
+
+    private fun pass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizontal: Boolean) {
+        val lines = if (horizontal) h else w
+        val len = if (horizontal) w else h
+        val div = 2 * r + 1
+        for (line in 0 until lines) {
+            var ra = 0; var rr = 0; var rg = 0; var rb = 0
+            fun at(i: Int): Int {
+                val c = i.coerceIn(0, len - 1)
+                return if (horizontal) src[line * w + c] else src[c * w + line]
+            }
+            for (i in -r..r) {
+                val c = at(i)
+                ra += c ushr 24; rr += (c shr 16) and 0xFF; rg += (c shr 8) and 0xFF; rb += c and 0xFF
+            }
+            for (i in 0 until len) {
+                val idx = if (horizontal) line * w + i else i * w + line
+                dst[idx] = ((ra / div) shl 24) or ((rr / div) shl 16) or ((rg / div) shl 8) or (rb / div)
+                val add = at(i + r + 1)
+                val sub = at(i - r)
+                ra += (add ushr 24) - (sub ushr 24)
+                rr += ((add shr 16) and 0xFF) - ((sub shr 16) and 0xFF)
+                rg += ((add shr 8) and 0xFF) - ((sub shr 8) and 0xFF)
+                rb += (add and 0xFF) - (sub and 0xFF)
+            }
+        }
     }
 
     val hasImage get() = bitmap != null
@@ -85,6 +149,7 @@ class ParallaxBackgroundView(context: Context) : View(context) {
         if (alpha <= 0f) return
         val target = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true).also { bitmap = it }
         Canvas(target).drawColor(android.graphics.Color.argb((alpha * 255).toInt(), 0, 0, 0))
+        frosted = null // made again from the dimmed photo
         invalidate()
     }
 
@@ -198,7 +263,8 @@ class ParallaxBackgroundView(context: Context) : View(context) {
     }
 
     private fun drawBase(canvas: Canvas) {
-        val bmp = bitmap ?: return
+        val sharp = bitmap ?: return
+        val bmp = if (glass) frostedOf(sharp) ?: sharp else sharp
         // Centre-crop into the whole (taller-than-screen) view.
         val boxW = width.toFloat()
         val boxH = height.toFloat()

@@ -610,6 +610,10 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         drawWidgetLabel(canvas)
+        if (isWindow && app.lawnchair.metro.theme.Glass.on && !lifted) {
+            // Glass: light catching the tile's edge, brightest at the top-left.
+            app.lawnchair.metro.theme.Glass.drawEdge(canvas, 0f, 0f, width.toFloat(), height.toFloat(), resources.displayMetrics.density)
+        }
         if (pressShade > 0f) {
             shadePaint.color = Color.argb((pressShade * 0.28f * 255).toInt(), 0, 0, 0)
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), shadePaint)
@@ -678,6 +682,9 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
         if (!isWindow) {
             fillPaint.color = base
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
+        } else if (app.lawnchair.metro.theme.Glass.on) {
+            // Glass: small tiles a touch darker for their icons, big ones clearer.
+            app.lawnchair.metro.theme.Glass.drawTint(canvas, tile.size, width.toFloat(), height.toFloat())
         }
         applyShadows(isWindow)
         return if (isWindow) Color.WHITE else MetroTheme.onTileColor(base)
@@ -1376,8 +1383,17 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
         turn(swap = false) { show.onTurnMidway() }
     }
 
+    /** A turn asked for while turns were held (see [holdTurns]); it runs on [releaseTurns]. */
+    private var heldTurn: (() -> Unit)? = null
+
     private fun turn(swap: Boolean, midway: (() -> Unit)? = null) {
         if (flipping) return
+        if (turnsHeld) {
+            // Start is swinging away or away: a turn now would spin around the turnstile's hinge
+            // (off-screen) and squash the tile into a line. It waits until Start is back.
+            heldTurn = { turn(swap, midway) }
+            return
+        }
         // Never turn the widget away under a finger, or just after: wait until it's left alone.
         val held = widgetHeldFor()
         if (held > 0L) {
@@ -1479,6 +1495,13 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
      */
     fun settleTurn() {
         if (flipping || rotationX != 0f) resetFace()
+    }
+
+    /** Runs a turn that was held while Start was away, if any. */
+    fun runHeldTurn() {
+        val t = heldTurn ?: return
+        heldTurn = null
+        t()
     }
 
     /** Snaps back to the front face immediately (e.g. when Start is left). */
@@ -1592,5 +1615,21 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
         isLongClickable = true
         isHapticFeedbackEnabled = true
         loadIconAsync()
+    }
+
+    companion object {
+        /** Until when (uptime) tile turns wait: set while Start swings away for an app. */
+        private var turnsHeldUntil = 0L
+
+        val turnsHeld: Boolean get() = android.os.SystemClock.uptimeMillis() < turnsHeldUntil
+
+        /** Holds every tile's turns (at most 30s, in case Start never hears it's back). */
+        fun holdTurns() {
+            turnsHeldUntil = android.os.SystemClock.uptimeMillis() + 30_000L
+        }
+
+        fun releaseTurns() {
+            turnsHeldUntil = 0L
+        }
     }
 }

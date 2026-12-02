@@ -81,6 +81,16 @@ fun MetroPreferenceGroups() {
             )
         }
         ExpandAndShrink(visible = startEnabled.state.value && prefs.metroBackground.getAdapter().state.value == MetroTheme.BG_WINDOW) {
+            ListPreference(
+                adapter = prefs.metroTileStyle.getAdapter(),
+                label = "tile style",
+                entries = listOf(
+                    ListPreferenceEntry(app.lawnchair.metro.theme.Glass.GLASS) { "glass (frosted, with edge light)" },
+                    ListPreferenceEntry(app.lawnchair.metro.theme.Glass.CLEAR) { "clear" },
+                ),
+            )
+        }
+        ExpandAndShrink(visible = startEnabled.state.value && prefs.metroBackground.getAdapter().state.value == MetroTheme.BG_WINDOW) {
             SwitchPreference(
                 adapter = prefs.metroAppListPhoto.getAdapter(),
                 label = "background behind the app list",

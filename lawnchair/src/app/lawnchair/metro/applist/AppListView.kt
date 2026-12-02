@@ -85,7 +85,13 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
     private sealed class Row {
         data class Header(val letter: Char) : Row()
         data class App(val info: AppInfo) : Row()
+        /** Suggestions above "#" and "A": recently installed, and what you open around now. */
+        data class Quick(val apps: List<AppInfo>) : Row()
     }
+
+    /** The quick row's apps (see [computeQuick]); shown when there are at least two. */
+    private var quickPicks: List<AppInfo> = emptyList()
+    private var quickAt = 0L
 
     private val store: AllAppsStore<*> get() = launcher.appsView.appsStore
     private var allApps: List<AppInfo> = emptyList()
@@ -438,17 +444,54 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
     /** Re-reads usage in the background, then re-sorts (only while the list is closed or opening). */
     private fun refreshUsage() {
         val ctx = launcher.applicationContext
-        val pkgs = store.apps.mapNotNull { it.componentName?.packageName }.distinct()
+        val apps = store.apps.toList()
+        val pkgs = apps.mapNotNull { it.componentName?.packageName }.distinct()
         usageWorker.execute {
             val opens = runCatching { app.lawnchair.metro.data.MetroUsage.appOpens(ctx) }.getOrDefault(emptyMap())
             val scores = pkgs.associateWith { pkg ->
                 (opens[pkg] ?: 0.0) + runCatching { app.lawnchair.metro.data.MetroUsage.launchScore(ctx, pkg) }.getOrDefault(0.0)
             }
+            val quick = runCatching { computeQuick(ctx, apps, scores) }.getOrDefault(emptyList())
             post {
                 usage = scores
-                if (!isOpen) refreshApps()
+                quickAt = android.os.SystemClock.elapsedRealtime()
+                val quickChanged = quick.map { it.componentName } != quickPicks.map { it.componentName }
+                quickPicks = quick
+                if (!isOpen) {
+                    refreshApps()
+                } else if (quickChanged && search.text.isNullOrEmpty() && layoutManager.findFirstVisibleItemPosition() <= 0 && !turnedAway) {
+                    rebuildRows()
+                }
             }
         }
+    }
+
+    /**
+     * The quick row: up to two apps installed in the last three days (newest first), then the
+     * apps you open most around this time of day (or, without usage access, the ones you open
+     * most overall), four in all. Runs in the background.
+     */
+    private fun computeQuick(ctx: Context, apps: List<AppInfo>, scores: Map<String, Double>): List<AppInfo> {
+        val pm = ctx.packageManager
+        val now = System.currentTimeMillis()
+        val byPkg = apps.filter { it.componentName != null }.groupBy { it.componentName!!.packageName }
+        val out = ArrayList<AppInfo>()
+        val recent = byPkg.mapNotNull { (pkg, list) ->
+            val info = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
+            val system = ((info.applicationInfo?.flags ?: 0) and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            if (system || now - info.firstInstallTime > 3 * 86_400_000L) null else list.first() to info.firstInstallTime
+        }.sortedByDescending { it.second }.take(2).map { it.first }
+        out += recent
+        val around = app.lawnchair.metro.data.MetroUsage.opensAroundNow(ctx)
+        val ranked = (if (around.isNotEmpty()) around else scores)
+            .filter { it.value >= 0.5 }
+            .entries.sortedByDescending { it.value }
+        for ((pkg, _) in ranked) {
+            if (out.size >= 4) break
+            val a = byPkg[pkg]?.first() ?: continue
+            if (out.none { it.componentName?.packageName == pkg }) out += a
+        }
+        return out
     }
 
     /**
@@ -480,6 +523,9 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
                 .map { Row.App(it) }
         } else {
             val out = ArrayList<Row>()
+            // Still installed (the picks are from the last refresh).
+            val quick = quickPicks.filter { q -> allApps.any { it.componentName == q.componentName && it.user == q.user } }
+            if (quick.size >= 2) out += Row.Quick(quick)
             var section: Char? = null
             for (app in allApps) {
                 val s = sectionOf(app)
@@ -562,6 +608,8 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
             layoutForKeyboard(relayout = true)
         }
         post { updateScrolledLetter() }
+        // The quick row follows the time of day: refreshed if it's been a while.
+        if (android.os.SystemClock.elapsedRealtime() - quickAt > 10 * 60_000L) refreshUsage()
         animatePan(1f)
         postDelayed({ if (isOpen) launcher.startView?.offerTip(app.lawnchair.metro.start.PaneTips.Tip.LETTERS) }, 700)
     }
@@ -932,11 +980,23 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
 
     private inner class Adapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         override fun getItemCount() = rows.size
-        override fun getItemViewType(position: Int) = if (rows[position] is Row.Header) 0 else 1
+        override fun getItemViewType(position: Int) = when (rows[position]) {
+            is Row.Header -> 0
+            is Row.App -> 1
+            is Row.Quick -> 2
+        }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-            val view: View = if (viewType == 0) HeaderView(launcher) else AppRowView(launcher)
-            val h = if (viewType == 0) dp(58f) else dp(68f)
+            val view: View = when (viewType) {
+                0 -> HeaderView(launcher)
+                2 -> QuickRowView(launcher)
+                else -> AppRowView(launcher)
+            }
+            val h = when (viewType) {
+                0 -> dp(58f)
+                2 -> dp(96f)
+                else -> dp(68f)
+            }
             view.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h.toInt())
             return object : RecyclerView.ViewHolder(view) {}
         }
@@ -946,6 +1006,7 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
             if (!turnedAway) app.lawnchair.metro.motion.Turnstile.reset(listOf(holder.itemView))
             when (val row = rows[position]) {
                 is Row.Header -> (holder.itemView as HeaderView).letter = row.letter
+                is Row.Quick -> (holder.itemView as QuickRowView).bind(row.apps)
                 is Row.App -> (holder.itemView as AppRowView).apply {
                     bind(row.info, snippetFor(row.info.componentName?.packageName))
                     // Rows under the sticky letter are hidden: a tap there isn't on them.
@@ -976,10 +1037,19 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
             if (!windowMode) return
             hole.rewind()
             for (i in 0 until parent.childCount) {
-                val child = parent.getChildAt(i) as? AppRowView ?: continue
-                child.squareRect(rect)
+                val child = parent.getChildAt(i)
                 tmp.rewind()
-                tmp.addRect(rect, android.graphics.Path.Direction.CW)
+                when (child) {
+                    is AppRowView -> {
+                        child.squareRect(rect)
+                        tmp.addRect(rect, android.graphics.Path.Direction.CW)
+                    }
+                    is QuickRowView -> for (k in 0 until child.count) {
+                        child.squareRect(k, rect)
+                        tmp.addRect(rect, android.graphics.Path.Direction.CW)
+                    }
+                    else -> continue
+                }
                 if (!child.matrix.isIdentity) tmp.transform(child.matrix)
                 tmp.offset(child.left.toFloat(), child.top.toFloat())
                 hole.addPath(tmp)
@@ -1023,6 +1093,101 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
             val inset = stroke.strokeWidth / 2f
             canvas.drawRect(left + inset, top + inset, left + s - inset, top + s - inset, stroke)
             canvas.drawText(letter.lowercaseChar().toString(), left + dp(7f), top + s - dp(6f) - text.descent(), text)
+        }
+    }
+
+    /**
+     * The quick row: up to four app squares side by side with their names underneath, like
+     * small tiles. Tap opens, long press shows the app's menu.
+     */
+    private inner class QuickRowView(context: Context) : View(context) {
+        private var apps: List<AppInfo> = emptyList()
+        private val icons = HashMap<AppInfo, MetroIcons.Icon>()
+        val count: Int get() = apps.size
+        private val square = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val label = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = app.lawnchair.metro.theme.PaneFonts.regular
+            textSize = sp(12f)
+            color = 0xCCFFFFFF.toInt()
+            textAlign = Paint.Align.CENTER
+        }
+        private val r = RectF()
+        private val iconRect = RectF()
+        private var downX = 0f
+
+        init {
+            isClickable = true
+            isLongClickable = true
+            setOnClickListener { slotAt(downX)?.let { a -> if (!touchedSticky()) launch(a, this) } }
+            setOnLongClickListener {
+                if (touchedSticky()) return@setOnLongClickListener true
+                val a = slotAt(downX) ?: return@setOnLongClickListener false
+                it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                showAppMenu(a, this)
+                true
+            }
+        }
+
+        fun bind(list: List<AppInfo>) {
+            apps = list.take(4)
+            contentDescription = "Suggested: " + apps.joinToString { it.title ?: "" }
+            apps.forEach { a ->
+                if (icons[a] != null) return@forEach
+                val cn = a.componentName ?: return@forEach
+                MetroIcons.get(context, cn, a.user) { loaded ->
+                    icons[a] = loaded
+                    invalidate()
+                }?.let { icons[a] = it }
+            }
+            invalidate()
+        }
+
+        private val slotW: Float get() = (width - dp(32f)) / 4f
+
+        /** Square [k], in this row's coordinates: same size as the list's squares. */
+        fun squareRect(k: Int, out: RectF) {
+            val s = dp(46f)
+            val cx = dp(16f) + slotW * k + slotW / 2f
+            val top = dp(10f)
+            out.set(cx - s / 2f, top, cx + s / 2f, top + s)
+        }
+
+        private fun slotAt(x: Float): AppInfo? {
+            val k = ((x - dp(16f)) / slotW).toInt()
+            return apps.getOrNull(k)
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) downX = event.x
+            return super.onTouchEvent(event)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            apps.forEachIndexed { k, a ->
+                squareRect(k, r)
+                val key = a.componentName?.flattenToShortString() ?: ""
+                val base = MetroTheme.tileColor(context, key, 0)
+                square.color = if (windowMode) 0 else base
+                if (Color.alpha(square.color) > 0) canvas.drawRect(r, square)
+                if (windowMode && app.lawnchair.metro.theme.Glass.on) {
+                    app.lawnchair.metro.theme.Glass.drawEdge(canvas, r.left, r.top, r.right, r.bottom, resources.displayMetrics.density)
+                }
+                icons[a]?.let { loaded ->
+                    val bmp = loaded.bitmap ?: return@let
+                    val box = r.width() * (if (loaded.monochrome) 0.56f else 0.5f)
+                    val scale = box / maxOf(bmp.width, bmp.height)
+                    val iw = bmp.width * scale
+                    val ih = bmp.height * scale
+                    iconRect.set(r.centerX() - iw / 2f, r.centerY() - ih / 2f, r.centerX() + iw / 2f, r.centerY() + ih / 2f)
+                    val glyph = if (windowMode) Color.WHITE else MetroTheme.onTileColor(base)
+                    iconPaint.colorFilter = loaded.filterFor(if (windowMode) null else base, glyph)
+                    canvas.drawBitmap(bmp, null, iconRect, iconPaint)
+                }
+                val name = TextUtils.ellipsize((a.title ?: "").toString().lowercase(), label, slotW - dp(8f), TextUtils.TruncateAt.END)
+                canvas.drawText(name, 0, name.length, r.centerX(), r.bottom + dp(18f), label)
+            }
         }
     }
 
@@ -1117,6 +1282,10 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
             val base = MetroTheme.tileColor(context, key, 0)
             square.color = if (windowMode) 0 else base
             if (Color.alpha(square.color) > 0) canvas.drawRect(r, square)
+            // Glass: the same edge light as the Start tiles.
+            if (windowMode && app.lawnchair.metro.theme.Glass.on) {
+                app.lawnchair.metro.theme.Glass.drawEdge(canvas, r.left, r.top, r.right, r.bottom, resources.displayMetrics.density)
+            }
             icon?.let { bmp ->
                 val box = s * (if (mono) 0.56f else 0.5f)
                 val scale = box / maxOf(bmp.width, bmp.height)

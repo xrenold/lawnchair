@@ -257,6 +257,40 @@ object MetroUsage {
         }.getOrDefault(emptyMap())
     }
 
+    /**
+     * How often each app was opened around this time of day (within an hour either side of
+     * now) over the last 14 days, recent days weighted more. Empty without Usage access.
+     */
+    fun opensAroundNow(context: Context): Map<String, Double> {
+        val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyMap()
+        val end = System.currentTimeMillis()
+        val start = end - TimeUnit.DAYS.toMillis(14)
+        val cal = java.util.Calendar.getInstance()
+        val nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        return runCatching {
+            val events = usm.queryEvents(start, end)
+            val e = android.app.usage.UsageEvents.Event()
+            val out = HashMap<String, Double>()
+            var lastPkg: String? = null
+            while (events.hasNextEvent()) {
+                events.getNextEvent(e)
+                @Suppress("DEPRECATION")
+                if (e.eventType != android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) continue
+                val pkg = e.packageName ?: continue
+                if (pkg == lastPkg) continue
+                lastPkg = pkg
+                if (pkg == context.packageName) continue
+                cal.timeInMillis = e.timeStamp
+                val min = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+                val diff = kotlin.math.abs(min - nowMin).let { minOf(it, 1440 - it) }
+                if (diff > 60) continue
+                val ageDays = (end - e.timeStamp) / 86_400_000.0
+                out[pkg] = (out[pkg] ?: 0.0) + Math.pow(0.5, ageDays / HALF_LIFE_DAYS)
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
     /** Minutes in the foreground per app over the last 14 days (empty without Usage access). */
     fun foregroundMinutes(context: Context): Map<String, Double> {
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyMap()

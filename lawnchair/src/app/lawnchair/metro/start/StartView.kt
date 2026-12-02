@@ -93,6 +93,8 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
 
     private val background = MetroTheme.background(launcher)
     private val windowMode = background == MetroTheme.BG_WINDOW
+    /** Glass tile style (see Glass), read once: changing it rebuilds Pane. */
+    private val glass = app.lawnchair.metro.theme.Glass.enabled(launcher).also { app.lawnchair.metro.theme.Glass.on = it }
 
     private var colorListener: MetroTheme.Listener? = null
     private val storeListener = Runnable { post { reload() } }
@@ -133,6 +135,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         if (background != MetroTheme.BG_BLACK && prefs.metroBackgroundPhoto.get() > 0) {
             val bg = ParallaxBackgroundView(launcher)
             bg.load()
+            bg.glass = glass
             if (bg.hasImage) {
                 addView(bg, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
                 parallax = bg
@@ -446,7 +449,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
     /** True when you can actually see Start: screen on, Start in front and not covered. */
     private fun isViewing(): Boolean {
         val pm = launcher.getSystemService(android.os.PowerManager::class.java)
-        return isShown && hasWindowFocus() && (pm?.isInteractive ?: true) && panProgress == 0f
+        return isShown && hasWindowFocus() && (pm?.isInteractive ?: true) && panProgress == 0f && !TileView.turnsHeld
     }
 
     /**
@@ -568,7 +571,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             turnPhotoTiles()
             // Sleeps (checks every few seconds) while nothing on Start is live; stops altogether
             // while Start isn't shown (see onWindowVisibilityChanged).
-            val idle = !prefs.metroLiveTiles.get() || !isShown || !hasWindowFocus() ||
+            val idle = !prefs.metroLiveTiles.get() || !isShown || !hasWindowFocus() || TileView.turnsHeld ||
                 (0 until grid.childCount).none { (grid.getChildAt(it) as? TileView)?.let { t -> t.hasBackFace || t.showingBack } == true }
             postDelayed(this, if (idle) 5000L else LIVE_TICK_MS + random.nextInt(600))
             if (idle || panelOpen || holdShown || landing) return
@@ -603,7 +606,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
      * they follow the same rules as live-tile flips: never next to a tile that's flipping.
      */
     private fun turnPhotoTiles() {
-        if (!prefs.metroLiveTiles.get() || !isShown || !hasWindowFocus() || panelOpen || holdShown || landing) return
+        if (!prefs.metroLiveTiles.get() || !isShown || !hasWindowFocus() || panelOpen || holdShown || landing || TileView.turnsHeld) return
         val tiles = (0 until grid.childCount).mapNotNull { grid.getChildAt(it) as? TileView }
         val photo = tiles.filter { it.photoWantsTurn() && it.getLocalVisibleRect(visibleRect) }
         if (photo.isEmpty()) return
@@ -772,10 +775,17 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         launchGuardUntil = 0L
         // Anything left mid-turn when Start was left lies flat again before the tiles come back.
         allTiles().forEach { it.settleTurn() }
-        if (turnedAway) playReturn() else playLanding()
+        if (turnedAway) playReturn() else {
+            playLanding()
+            releaseTurnsAfter(450L)
+        }
     }
 
-    /** Called when Start becomes visible again after an app: tiles swing back in. */
+    /**
+     * Called when Start becomes visible again after an app, or whenever Pane is in front while
+     * Start is still swung away (home pressed mid-swing, or before the app took over): tiles
+     * swing back in. A swing-away still running is stopped, and its app isn't opened.
+     */
     fun playReturn() {
         launchGuardUntil = 0L
         if (!turnedAway) return
@@ -783,7 +793,23 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         val all = grid.tiles
         Turnstile.reset(all)
         all.forEach { it.scaleX = 1f; it.scaleY = 1f }
+        allTiles().forEach { it.settleTurn() }
         Turnstile.into(swingViews()) { grid.invalidate() }
+        releaseTurnsAfter(650L)
+    }
+
+    /** True while Start is swung away for an app. */
+    val isTurnedAway: Boolean get() = turnedAway
+
+    private val releaseTurnsRun = Runnable {
+        TileView.releaseTurns()
+        // Turns asked for meanwhile run now, a beat apart so they don't go in step.
+        allTiles().forEachIndexed { i, t -> t.postDelayed({ t.runHeldTurn() }, i * 120L) }
+    }
+
+    private fun releaseTurnsAfter(delay: Long) {
+        removeCallbacks(releaseTurnsRun)
+        postDelayed(releaseTurnsRun, delay)
     }
 
     // ---- Double tap turns a tile over ----------------------------------------------------------
@@ -853,6 +879,8 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             return
         }
         turnedAway = true
+        removeCallbacks(releaseTurnsRun)
+        TileView.holdTurns()
         // The tapped tile swings at full size, not still pressed in; a tile mid-turn lies flat.
         view.releasePress()
         allTiles().forEach { it.settleTurn() }

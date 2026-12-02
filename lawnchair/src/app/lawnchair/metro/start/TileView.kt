@@ -1,5 +1,6 @@
 package app.lawnchair.metro.start
 
+import app.lawnchair.metro.theme.Glass
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.LauncherActivityInfo
@@ -610,9 +611,9 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         drawWidgetLabel(canvas)
-        if (isWindow && app.lawnchair.metro.theme.Glass.on && !lifted) {
+        if (isWindow && Glass.on && !lifted) {
             // Glass: light catching the tile's edge, brightest at the top-left.
-            app.lawnchair.metro.theme.Glass.drawEdge(canvas, 0f, 0f, width.toFloat(), height.toFloat(), resources.displayMetrics.density)
+            Glass.drawEdge(canvas, 0f, 0f, width.toFloat(), height.toFloat(), resources.displayMetrics.density)
         }
         if (pressShade > 0f) {
             shadePaint.color = Color.argb((pressShade * 0.28f * 255).toInt(), 0, 0, 0)
@@ -682,9 +683,9 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
         if (!isWindow) {
             fillPaint.color = base
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
-        } else if (app.lawnchair.metro.theme.Glass.on) {
+        } else if (Glass.on) {
             // Glass: small tiles a touch darker for their icons, big ones clearer.
-            app.lawnchair.metro.theme.Glass.drawTint(canvas, tile.size, width.toFloat(), height.toFloat())
+            Glass.drawTint(canvas, tile.size, width.toFloat(), height.toFloat())
         }
         applyShadows(isWindow)
         return if (isWindow) Color.WHITE else MetroTheme.onTileColor(base)

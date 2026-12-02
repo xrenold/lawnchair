@@ -1,5 +1,6 @@
 package app.lawnchair.metro.start
 
+import app.lawnchair.metro.theme.Glass
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -230,8 +231,8 @@ class WidgetTileView(
             countPaint.setShadowLayer(dp(2f), 0f, 0f, 0x66000000)
             canvas.drawText(text, width - dp(8f), dp(8f) - countPaint.ascent(), countPaint)
         }
-        if (isWindow && app.lawnchair.metro.theme.Glass.on && !lifted) {
-            app.lawnchair.metro.theme.Glass.drawEdge(canvas, 0f, 0f, width.toFloat(), height.toFloat(), resources.displayMetrics.density)
+        if (isWindow && Glass.on && !lifted) {
+            Glass.drawEdge(canvas, 0f, 0f, width.toFloat(), height.toFloat(), resources.displayMetrics.density)
         }
         if (lifted) {
             val b = liftBorder

@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 object DepthLayers {
 
     private const val TAG = "depth"
-    private const val VERSION = 8 // 8: other subjects (birds, a second figure) are the middle layer
+    private const val VERSION = 9 // 9: the scene-sized "subject" is ignored when choosing subjects
     private const val INPAINT = "pane_lama.onnx"
     private const val MODEL = "pane_depth.onnx"
 
@@ -424,19 +424,28 @@ object DepthLayers {
                 }
                 full
             }
-            if (masks.isEmpty()) {
-                // No separate subjects: the whole foreground is the subject.
+            val n = (w * h).toFloat()
+            val areas = masks.map { m -> m.count { it > 0.5f } / n }
+            CrashLog.event(TAG, "outline: ${masks.size} subject(s): " + areas.joinToString { "${"%.1f".format(it * 100)}%" })
+            // A "subject" covering most of the picture is the scene itself (a big sun, the sky),
+            // not something standing in it; tiny specks are noise.
+            val usable = masks.indices.filter { areas[it] in 0.001f..0.6f }
+            val main = usable.filter { areas[it] >= 0.02f }.maxByOrNull { areas[it] }
+            if (main == null) {
+                // No separate subject to go by: the whole foreground, if it's a sensible size.
                 val fg = result.foregroundConfidenceMask ?: return@runCatching null
                 fg.rewind()
-                return@runCatching Outline(FloatArray(w * h).also { fg.get(it) }, null, 1)
+                val all = FloatArray(w * h).also { fg.get(it) }
+                CrashLog.event(TAG, "outline: using the whole foreground (${"%.1f".format(all.count { it > 0.5f } / n * 100)}%)")
+                return@runCatching Outline(all, null, 1)
             }
-            val sorted = masks.sortedByDescending { m -> m.count { it > 0.5f } }
-            val others = if (sorted.size > 1) {
-                FloatArray(w * h).also { o -> for (m in sorted.drop(1)) for (i in o.indices) if (m[i] > o[i]) o[i] = m[i] }
+            val rest = usable.filter { it != main }
+            val others = if (rest.isNotEmpty()) {
+                FloatArray(w * h).also { o -> for (k in rest) { val m = masks[k]; for (i in o.indices) if (m[i] > o[i]) o[i] = m[i] } }
             } else {
                 null
             }
-            Outline(sorted.first(), others, sorted.size)
+            Outline(masks[main], others, 1 + rest.size)
         } finally {
             client.close()
         }

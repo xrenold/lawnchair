@@ -2,6 +2,8 @@
 name: Fill model test
 on:
   workflow_dispatch:
+  push:
+    branches: [fill-test]
 jobs:
   test:
     runs-on: ubuntu-latest

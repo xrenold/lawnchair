@@ -558,6 +558,11 @@ licensee {
     allowUrl("https://github.com/patrykmichalik/opto/blob/master/LICENSE")
     allowUrl("https://github.com/RikkaApps/HiddenApiRefinePlugin/blob/main/LICENSE")
     allowUrl("https://opensource.org/licenses/mit-license.php")
+    // Pane depth parallax: ONNX Runtime (MIT) and ML Kit subject segmentation with its Play
+    // services dependencies (Google's ML Kit and Android SDK terms).
+    allow(SpdxId.MIT)
+    allowUrl("https://developers.google.com/ml-kit/terms")
+    allowUrl("https://developer.android.com/studio/terms.html")
 
     bundleAndroidAsset = true
     androidAssetReportPath = 'licenses.json'

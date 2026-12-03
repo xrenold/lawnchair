@@ -58,7 +58,7 @@ class TileGridView(context: Context) : ViewGroup(context) {
     var footerSize = dp(44f).toInt()
     private val footerMargin = dp(20f).toInt()
 
-    private val gutter = Math.round(dp(7.5f))
+    private val gutter = Math.round(dp(5.625f))
     var topPadding = dp(36f).toInt()
     /** Bottom system inset (gesture bar), kept clear below the footer. */
     var bottomInset = 0

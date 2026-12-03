@@ -366,6 +366,7 @@ class LawnchairLauncher : QuickstepLauncher() {
             metroClassicAccent.get(), metroIconSize.get(), metroBackgroundPhoto.get(), metroIconPack.get(),
             metroBackgroundKind.get(), metroAppCalendar.get(), metroAppPhotos.get(), metroAppWeather.get(),
             metroAppClock.get(), metroLiveTiles.get(), metroLegibility.get(),
+            metroDepthParallax.get(), metroTileStyle.get(),
         ).joinToString("|")
     }
 

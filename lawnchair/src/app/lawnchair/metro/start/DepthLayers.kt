@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 object DepthLayers {
 
     private const val TAG = "depth"
-    private const val VERSION = 7 // 7: the fill shows through (the photo copy can hold transparency)
+    private const val VERSION = 8 // 8: other subjects (birds, a second figure) are the middle layer
     private const val INPAINT = "pane_lama.onnx"
     private const val MODEL = "pane_depth.onnx"
 
@@ -139,58 +139,67 @@ object DepthLayers {
         val px = IntArray(ww * wh)
         work.getPixels(px, 0, ww, 0, 0, ww, wh)
 
-        // 1. The subject's outline (ML Kit). It's what the near layer is, and what gets erased from
-        // the layers behind it: depth alone can't tell a subject from the ground in front of it
-        // (it took the nearby sea along with half a whale), so without an outline there are no
-        // layers yet. Nothing is saved then, so it's tried again next time.
-        val subject = segmentSubject(context, work)
+        // 1. The subjects' outlines (ML Kit). The main one (the biggest) is the near layer; any
+        // others (birds, a second figure) are the middle layer. Each is erased from the layers
+        // behind it. Depth alone can't tell a subject from the ground in front of it (it took the
+        // nearby sea along with half a whale), so without an outline there are no layers yet.
+        // Nothing is saved then, so it's tried again next time.
+        val outline = segmentSubjects(context, work)
+        val subject = outline?.main
         val subjectArea = subject?.count { it > 0.5f }?.toFloat()?.div(ww * wh) ?: 0f
         if (subject == null || subjectArea !in 0.02f..0.7f) {
             setStatus(context, "one layer: " + if (subject == null) "Google's subject outline isn't available (yet)" else "no clear subject (outline covers ${(subjectArea * 100).roundToInt()}%)")
             return null
         }
-
-        // 2. Depth (bigger = nearer), at the working size, for the middle layer.
-        val depth = estimateDepth(context, photo, ww, wh) ?: return null
-        normalize(depth)
-        // Sharpen its edges against the photo itself.
-        val luma = FloatArray(ww * wh) { i ->
-            val c = px[i]
-            (0.299f * ((c shr 16) and 0xFF) + 0.587f * ((c shr 8) and 0xFF) + 0.114f * (c and 0xFF)) / 255f
-        }
-        val d = guidedFilter(luma, depth, ww, wh, radius = 6, eps = 0.0025f)
-
-        // 3. Layers: the subject, and (for busy photos) a middle distance.
-        val t2 = otsu(d, 0f, 1f)
-        val t1 = otsu(d, 0f, t2)
-        val near = FloatArray(ww * wh)
-        val mid = FloatArray(ww * wh)
-        // What's erased behind the subject reaches out to its faintest edge (spray, hair), so
-        // no part of it is left behind in the layers below.
-        val subjectAll = FloatArray(ww * wh)
-        for (i in near.indices) {
-            near[i] = smooth(0.35f, 0.65f, subject[i])
-            subjectAll[i] = smooth(0.08f, 0.3f, subject[i])
-            mid[i] = smooth(t1 - 0.03f, t1 + 0.03f, d[i]) * (1f - subjectAll[i])
-        }
+        // What's erased behind a subject reaches out to its faintest edge (spray, hair, feathers),
+        // so no part of it is left behind in the layers below.
+        val near = FloatArray(ww * wh) { smooth(0.35f, 0.65f, subject[it]) }
+        val subjectAll = FloatArray(ww * wh) { smooth(0.08f, 0.3f, subject[it]) }
         boxBlur(near, ww, wh, 1)
-        boxBlur(mid, ww, wh, 1)
         val nearArea = near.average().toFloat()
-        val midArea = mid.average().toFloat()
-        CrashLog.event(TAG, "layers: subject ${(nearArea * 100).roundToInt()}%, mid ${(midArea * 100).roundToInt()}%")
-        // A flat photo (or one where nothing stands out) gets no layers.
         val hasNear = nearArea in 0.01f..0.75f
-        // The middle layer only when the photo really has three distinct depths: a fair share of
-        // the picture in each, clearly apart from each other. A subject against its backdrop
-        // (a whale, sky and sea) is two layers; a middle layer there only adds seams.
-        val farMean = meanWhere(d) { it < t1 }
-        val midMean = meanWhere(d) { it >= t1 && it < t2 }
-        val nearMean = meanWhere(d) { it >= t2 }
-        val farArea = d.count { it < t1 }.toFloat() / d.size
-        val hasMid = hasNear && midArea in 0.10f..0.60f && farArea >= 0.12f &&
-            midMean - farMean >= 0.22f && nearMean - midMean >= 0.18f
-        CrashLog.event(TAG, "depth bands: far ${"%.2f".format(farMean)}, mid ${"%.2f".format(midMean)}, near ${"%.2f".format(nearMean)}; middle layer ${if (hasMid) "used" else "skipped"}")
         if (!hasNear) return null
+
+        // 2. The middle layer: the other subjects if there are any; otherwise, for photos with
+        // real depth (a person, then trees, then hills), the middle band of a depth map. A subject
+        // against its backdrop with nothing else (a whale, sky and sea) stays two layers.
+        var mid = FloatArray(ww * wh)
+        var midFromSubjects = false
+        val others = outline?.others
+        if (others != null) {
+            for (i in mid.indices) mid[i] = smooth(0.35f, 0.65f, others[i]) * (1f - subjectAll[i])
+            boxBlur(mid, ww, wh, 1)
+            midFromSubjects = mid.average() >= 0.002
+        }
+        var hasMid = midFromSubjects
+        if (midFromSubjects) {
+            CrashLog.event(TAG, "middle layer: ${(outline?.count ?: 1) - 1} other subject(s), ${"%.1f".format(mid.average() * 100)}%")
+        } else {
+            mid = FloatArray(ww * wh)
+            val depth = estimateDepth(context, photo, ww, wh)
+            if (depth != null) {
+                normalize(depth)
+                // Sharpen its edges against the photo itself.
+                val luma = FloatArray(ww * wh) { i ->
+                    val c = px[i]
+                    (0.299f * ((c shr 16) and 0xFF) + 0.587f * ((c shr 8) and 0xFF) + 0.114f * (c and 0xFF)) / 255f
+                }
+                val d = guidedFilter(luma, depth, ww, wh, radius = 6, eps = 0.0025f)
+                val t2 = otsu(d, 0f, 1f)
+                val t1 = otsu(d, 0f, t2)
+                for (i in mid.indices) mid[i] = smooth(t1 - 0.03f, t1 + 0.03f, d[i]) * (1f - subjectAll[i])
+                boxBlur(mid, ww, wh, 1)
+                val midArea = mid.average().toFloat()
+                val farMean = meanWhere(d) { it < t1 }
+                val midMean = meanWhere(d) { it >= t1 && it < t2 }
+                val nearMean = meanWhere(d) { it >= t2 }
+                val farArea = d.count { it < t1 }.toFloat() / d.size
+                hasMid = midArea in 0.10f..0.60f && farArea >= 0.12f &&
+                    midMean - farMean >= 0.22f && nearMean - midMean >= 0.18f
+                CrashLog.event(TAG, "depth bands: far ${"%.2f".format(farMean)}, mid ${"%.2f".format(midMean)}, near ${"%.2f".format(nearMean)}; middle layer ${if (hasMid) "used" else "skipped"}")
+            }
+        }
+        CrashLog.event(TAG, "layers: subject ${(nearArea * 100).roundToInt()}%, middle ${if (hasMid) "${"%.1f".format(mid.average() * 100)}%" else "none"}")
 
         // 4. What's behind each layer, painted in by the AI fill (LaMa); the simple directional
         // fill stands in if the model is missing or fails. Holes start a little outside the
@@ -202,14 +211,16 @@ object DepthLayers {
         var simpleFill = false
         var midSource = photo
         var midAlpha = mid
-        if (hasMid) {
+        if (hasMid && !midFromSubjects) {
             val behindNear = subjectAll.copyOf().also { dilate(it, ww, wh, 6); boxBlur(it, ww, wh, 2) }
             val spread = mid.copyOf().also { boxBlur(it, ww, wh, 12); boxBlur(it, ww, wh, 12) }
             midAlpha = FloatArray(ww * wh) { i -> max(mid[i], (behindNear[i] * (spread[i] * 2.5f)).coerceAtMost(1f)) }
             val midFilled = aiFill(context, px, behindNear, ww, wh) ?: directionalFill(px, behindNear, ww, wh).also { simpleFill = true }
             midSource = composeFilled(photo, midFilled, behindNear, ww, wh)
         }
-        val hole = FloatArray(ww * wh) { i -> max(subjectAll[i], if (hasMid) midAlpha[i] else 0f) }
+        // Other subjects are erased out to their faint edges too (a feather's blur).
+        val othersAll = if (midFromSubjects) FloatArray(ww * wh) { smooth(0.08f, 0.3f, others!![it]) } else null
+        val hole = FloatArray(ww * wh) { i -> max(max(subjectAll[i], othersAll?.get(i) ?: 0f), if (hasMid) midAlpha[i] else 0f) }
         dilate(hole, ww, wh, 6)
         boxBlur(hole, ww, wh, 2)
         val filled = aiFill(context, px, hole, ww, wh) ?: directionalFill(px, hole, ww, wh).also { simpleFill = true }
@@ -355,14 +366,22 @@ object DepthLayers {
 
     // ---- Subject outline (ML Kit) ----
 
+    /** Subject outlines at the working size: the main (biggest) one, and all the others together. */
+    private class Outline(val main: FloatArray, val others: FloatArray?, val count: Int)
+
     /**
-     * The subject's outline from ML Kit. Its model comes through Play services; the manifest asks
-     * for it at install, but that may not happen for an APK installed outside the Play Store, so
-     * it's asked for here too and waited for (a minute at most).
+     * The subjects' outlines from ML Kit, each separately. Its model comes through Play
+     * services; the manifest asks for it at install, but that may not happen for an APK
+     * installed outside the Play Store, so it's asked for here too and waited for (a minute at
+     * most).
      */
-    private fun segmentSubject(context: Context, bmp: Bitmap): FloatArray? = runCatching {
+    private fun segmentSubjects(context: Context, bmp: Bitmap): Outline? = runCatching {
+        val subjectOptions = com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions.SubjectResultOptions.Builder()
+            .enableConfidenceMask()
+            .build()
         val options = com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions.Builder()
             .enableForegroundConfidenceMask()
+            .enableMultipleSubjects(subjectOptions)
             .build()
         val client = com.google.mlkit.vision.segmentation.subject.SubjectSegmentation.getClient(options)
         try {
@@ -387,9 +406,37 @@ object DepthLayers {
                 }
             }
             if (result == null) throw lastError ?: IllegalStateException("no outline")
-            val mask = result.foregroundConfidenceMask ?: return@runCatching null
-            mask.rewind()
-            FloatArray(bmp.width * bmp.height).also { mask.get(it) }
+            val w = bmp.width
+            val h = bmp.height
+            // Each subject's mask covers its own box; placed into a full-size array.
+            val masks = result.subjects.mapNotNull { s ->
+                val m = s.confidenceMask ?: return@mapNotNull null
+                m.rewind()
+                val full = FloatArray(w * h)
+                for (y in 0 until s.height) {
+                    val fy = s.startY + y
+                    if (fy !in 0 until h) { for (x in 0 until s.width) m.get(); continue }
+                    for (x in 0 until s.width) {
+                        val v = m.get()
+                        val fx = s.startX + x
+                        if (fx in 0 until w) full[fy * w + fx] = v
+                    }
+                }
+                full
+            }
+            if (masks.isEmpty()) {
+                // No separate subjects: the whole foreground is the subject.
+                val fg = result.foregroundConfidenceMask ?: return@runCatching null
+                fg.rewind()
+                return@runCatching Outline(FloatArray(w * h).also { fg.get(it) }, null, 1)
+            }
+            val sorted = masks.sortedByDescending { m -> m.count { it > 0.5f } }
+            val others = if (sorted.size > 1) {
+                FloatArray(w * h).also { o -> for (m in sorted.drop(1)) for (i in o.indices) if (m[i] > o[i]) o[i] = m[i] }
+            } else {
+                null
+            }
+            Outline(sorted.first(), others, sorted.size)
         } finally {
             client.close()
         }

@@ -28,15 +28,15 @@ import kotlin.math.roundToInt
  *    edges than a depth map. Optional: if it isn't available, depth alone decides.
  * 3. Three layers: the nearest subject, the middle distance, and the far scene. Edges are
  *    softened over a few pixels; each layer is cropped to what it holds.
- * 4. Filling in: when the near layers move, a little of what was behind them shows. The far
- *    scene is filled there from its surroundings (a smooth fill, enough for the small shifts
- *    of the parallax).
+ * 4. Filling in: when the near layers move, a little of what was behind them shows. That's
+ *    painted in by an AI fill (LaMa, Apache-2.0, packed at build time as assets/pane_lama.onnx),
+ *    behind the subject in the middle layer too; a simple fill stands in without the model.
  */
 object DepthLayers {
 
     private const val TAG = "depth"
-    private const val VERSION = 3 // 3: AI fill behind the nearer layers
-    private const val INPAINT = "pane_inpaint.onnx"
+    private const val VERSION = 4 // 4: LaMa fill, middle layer filled behind the subject
+    private const val INPAINT = "pane_lama.onnx"
     private const val MODEL = "pane_depth.onnx"
 
     /** A cut-out layer: its picture and where it sits in the photo. */
@@ -160,30 +160,51 @@ object DepthLayers {
         CrashLog.event(TAG, "depth bands: far ${"%.2f".format(farMean)}, mid ${"%.2f".format(midMean)}, near ${"%.2f".format(nearMean)}; middle layer ${if (hasMid) "used" else "skipped"}")
         if (!hasNear) return null
 
-        // 4. The far scene, filled in where nearer layers cover it. Started a little outside the
+        // 4. What's behind each layer, painted in by the AI fill (LaMa); the simple directional
+        // fill stands in if the model is missing or fails. Holes start a little outside the
         // layers' edges, so none of their own colour (or soft edge) leaks into the fill.
-        val hole = FloatArray(ww * wh) { i -> max(near[i], if (hasMid) mid[i] else 0f) }
+        //
+        // The middle layer first: behind the subject it's filled too, and it reaches in behind
+        // the subject as far as it plausibly does (its own coverage, spread inwards), so a
+        // drifting subject uncovers the middle distance rather than the far scene.
+        var midSource = photo
+        var midAlpha = mid
+        if (hasMid) {
+            val behindNear = near.copyOf().also { dilate(it, ww, wh, 6); boxBlur(it, ww, wh, 2) }
+            val spread = mid.copyOf().also { boxBlur(it, ww, wh, 12); boxBlur(it, ww, wh, 12) }
+            midAlpha = FloatArray(ww * wh) { i -> max(mid[i], (behindNear[i] * (spread[i] * 2.5f)).coerceAtMost(1f)) }
+            val midFilled = aiFill(context, px, behindNear, ww, wh) ?: directionalFill(px, behindNear, ww, wh)
+            midSource = composeFilled(photo, midFilled, behindNear, ww, wh)
+        }
+        val hole = FloatArray(ww * wh) { i -> max(near[i], if (hasMid) midAlpha[i] else 0f) }
         dilate(hole, ww, wh, 6)
         boxBlur(hole, ww, wh, 2)
-        // An AI fill (MI-GAN) paints what was likely behind them; the simple directional fill
-        // stands in if the model is missing or fails.
         val filled = aiFill(context, px, hole, ww, wh) ?: directionalFill(px, hole, ww, wh)
-        val far = Bitmap.createScaledBitmap(Bitmap.createBitmap(filled, ww, wh, Bitmap.Config.ARGB_8888), w, h, true)
-            .let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) }
-        // The real photo wherever it isn't covered: only the covered parts are filled.
-        val keep = maskBitmap(FloatArray(ww * wh) { 1f - hole[it] }, ww, wh)
-        val sharp = photo.copy(Bitmap.Config.ARGB_8888, true)
-        applyMask(sharp, keep, Rect(0, 0, ww, wh))
-        Canvas(far).drawBitmap(sharp, 0f, 0f, null)
-        sharp.recycle()
+        val far = composeFilled(photo, filled, hole, ww, wh)
 
         val result = Result(
             far = far,
-            mid = if (hasMid) cutOut(photo, mid, ww, wh) else null,
+            mid = if (hasMid) cutOut(midSource, midAlpha, ww, wh) else null,
             near = if (hasNear) cutOut(photo, near, ww, wh) else null,
         )
+        if (midSource !== photo) midSource.recycle()
         CrashLog.event(TAG, "depth layers made in ${System.currentTimeMillis() - started} ms")
         return result
+    }
+
+    /**
+     * The photo at full size with its [hole] (working size) replaced by [filled] (working size,
+     * scaled up): the real photo stays sharp wherever it isn't covered.
+     */
+    private fun composeFilled(photo: Bitmap, filled: IntArray, hole: FloatArray, ww: Int, wh: Int): Bitmap {
+        val out = Bitmap.createScaledBitmap(Bitmap.createBitmap(filled, ww, wh, Bitmap.Config.ARGB_8888), photo.width, photo.height, true)
+            .let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) }
+        val keep = maskBitmap(FloatArray(ww * wh) { 1f - hole[it] }, ww, wh)
+        val sharp = photo.copy(Bitmap.Config.ARGB_8888, true)
+        applyMask(sharp, keep, Rect(0, 0, ww, wh))
+        Canvas(out).drawBitmap(sharp, 0f, 0f, null)
+        sharp.recycle()
+        return out
     }
 
     /** The photo where [alpha] (working size) is set, cropped to what it holds, at full size. */
@@ -402,80 +423,101 @@ object DepthLayers {
     }
 
     /**
-     * MI-GAN (Picsart, MIT), the "pipeline" export: it takes the whole picture and a mask,
-     * crops around what's masked, fills it at 512 px and blends it back. Inputs are 8-bit RGB
-     * and an 8-bit mask (255 = keep, 0 = fill); the layout (channels first or last) is read
-     * from the model so either export works. Null if the model isn't packed or can't run.
+     * LaMa (Apache-2.0; trained on the Places2 photos), the int4/int8 export: a 512×512 picture
+     * (RGB 0..1) and mask (1 = fill), giving RGB 0..255. The area around the hole is cut out,
+     * scaled to 512, filled, scaled back and blended in by the soft hole. Null if the model isn't
+     * packed or can't run (the caller then uses the simple fill).
      */
     private fun aiFill(context: Context, px: IntArray, hole: FloatArray, w: Int, h: Int): IntArray? = runCatching {
         val bytes = runCatching { context.assets.open(INPAINT).use { it.readBytes() } }.getOrNull() ?: return@runCatching null
         val started = System.currentTimeMillis()
+        // The hole's box, with room around it for the model to see what surrounds it.
+        var l = w; var t = h; var r = -1; var b = -1
+        for (y in 0 until h) for (x in 0 until w) {
+            if (hole[y * w + x] > 0.05f) {
+                if (x < l) l = x
+                if (x > r) r = x
+                if (y < t) t = y
+                if (y > b) b = y
+            }
+        }
+        if (r < l) return@runCatching px.copyOf()
+        val margin = max(32, (max(r - l, b - t) * 0.3f).toInt())
+        val cl = max(0, l - margin); val ct = max(0, t - margin)
+        val cr = min(w, r + 1 + margin); val cb = min(h, b + 1 + margin)
+        val cw = cr - cl; val chh = cb - ct
+        val size = 512
+        val plane = size * size
+        val img = FloatArray(3 * plane)
+        val mask = FloatArray(plane)
+        // Crop → 512 (bilinear) for the picture and mask.
+        for (y in 0 until size) {
+            val fy = ((y + 0.5f) * chh / size - 0.5f).coerceIn(0f, (chh - 1).toFloat())
+            val y0 = fy.toInt(); val y1 = min(y0 + 1, chh - 1); val ty = fy - y0
+            for (x in 0 until size) {
+                val fx = ((x + 0.5f) * cw / size - 0.5f).coerceIn(0f, (cw - 1).toFloat())
+                val x0 = fx.toInt(); val x1 = min(x0 + 1, cw - 1); val tx = fx - x0
+                val i00 = (ct + y0) * w + cl + x0; val i01 = (ct + y0) * w + cl + x1
+                val i10 = (ct + y1) * w + cl + x0; val i11 = (ct + y1) * w + cl + x1
+                val o = y * size + x
+                for (c in 0..2) {
+                    val sh = 16 - 8 * c
+                    fun ch(i: Int) = ((px[i] shr sh) and 0xFF).toFloat()
+                    val top = ch(i00) * (1 - tx) + ch(i01) * tx
+                    val bot = ch(i10) * (1 - tx) + ch(i11) * tx
+                    img[c * plane + o] = (top * (1 - ty) + bot * ty) / 255f
+                }
+                val hm = max(max(hole[i00], hole[i01]), max(hole[i10], hole[i11]))
+                // Any part of a hole counts as a hole (the model wants a hard mask).
+                mask[o] = if (hm > 0.05f) 1f else 0f
+            }
+        }
         val env = ai.onnxruntime.OrtEnvironment.getEnvironment()
-        val options = ai.onnxruntime.OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) }
+        val options = ai.onnxruntime.OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(4)
+            // Needed by this export (int4/int8 weights).
+            addConfigEntry("session.disable_quant_qdq", "1")
+        }
+        val out = FloatArray(3 * plane)
         env.createSession(bytes, options).use { session ->
             val names = session.inputNames.toList()
-            val infos = session.inputInfo
-            fun shapeOf(name: String) = (infos[name]?.info as? ai.onnxruntime.TensorInfo)?.shape ?: longArrayOf()
             val maskName = names.firstOrNull { it.contains("mask", ignoreCase = true) } ?: names.getOrNull(1) ?: return@runCatching null
             val imageName = names.firstOrNull { it != maskName } ?: return@runCatching null
-            // Channels first ([1,3,H,W]) unless the model says channels last ([1,H,W,3] / [H,W,3]).
-            fun channelsLast(shape: LongArray, ch: Long) = shape.isNotEmpty() && shape.last() == ch && (shape.size < 4 || shape[1] != ch)
-            val imgShape = shapeOf(imageName)
-            val maskShape = shapeOf(maskName)
-            val imgLast = channelsLast(imgShape, 3)
-            val maskLast = channelsLast(maskShape, 1)
-            val n = w * h
-            val img = java.nio.ByteBuffer.allocateDirect(3 * n)
-            if (imgLast) {
-                for (i in 0 until n) {
-                    val c = px[i]
-                    img.put(((c shr 16) and 0xFF).toByte()); img.put(((c shr 8) and 0xFF).toByte()); img.put((c and 0xFF).toByte())
-                }
-            } else {
-                for (ch in 0..2) for (i in 0 until n) img.put(((px[i] shr (16 - 8 * ch)) and 0xFF).toByte())
-            }
-            img.rewind()
-            val mask = java.nio.ByteBuffer.allocateDirect(n)
-            for (i in 0 until n) mask.put(if (hole[i] > 0.3f) 0 else 255.toByte())
-            mask.rewind()
-            fun dims(shape: LongArray, ch: Long, last: Boolean): LongArray = when {
-                shape.size == 3 -> if (last) longArrayOf(h.toLong(), w.toLong(), ch) else longArrayOf(ch, h.toLong(), w.toLong())
-                last -> longArrayOf(1, h.toLong(), w.toLong(), ch)
-                else -> longArrayOf(1, ch, h.toLong(), w.toLong())
-            }
-            val u8 = ai.onnxruntime.OnnxJavaType.UINT8
-            ai.onnxruntime.OnnxTensor.createTensor(env, img, dims(imgShape, 3, imgLast), u8).use { imgT ->
-                ai.onnxruntime.OnnxTensor.createTensor(env, mask, dims(maskShape, 1, maskLast), u8).use { maskT ->
-                    session.run(mapOf(imageName to imgT, maskName to maskT)).use { out ->
-                        val t = out.get(0) as ai.onnxruntime.OnnxTensor
-                        val shape = t.info.shape
-                        val outLast = channelsLast(shape, 3)
-                        val values: IntArray = when (t.info.type) {
-                            ai.onnxruntime.OnnxJavaType.UINT8, ai.onnxruntime.OnnxJavaType.INT8 -> {
-                                val bb = t.byteBuffer
-                                IntArray(bb.remaining()) { bb.get().toInt() and 0xFF }
-                            }
-                            else -> {
-                                val fb = t.floatBuffer
-                                IntArray(fb.remaining()) { fb.get().roundToInt().coerceIn(0, 255) }
-                            }
-                        }
-                        if (values.size < 3 * n) return@runCatching null
-                        val result = IntArray(n) { i ->
-                            val r: Int; val g: Int; val b: Int
-                            if (outLast) {
-                                r = values[3 * i]; g = values[3 * i + 1]; b = values[3 * i + 2]
-                            } else {
-                                r = values[i]; g = values[n + i]; b = values[2 * n + i]
-                            }
-                            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                        }
-                        CrashLog.event(TAG, "AI fill (${if (imgLast) "HWC" else "CHW"}) in ${System.currentTimeMillis() - started} ms")
-                        result
+            ai.onnxruntime.OnnxTensor.createTensor(env, FloatBuffer.wrap(img), longArrayOf(1, 3, size.toLong(), size.toLong())).use { imgT ->
+                ai.onnxruntime.OnnxTensor.createTensor(env, FloatBuffer.wrap(mask), longArrayOf(1, 1, size.toLong(), size.toLong())).use { maskT ->
+                    session.run(mapOf(imageName to imgT, maskName to maskT)).use { res ->
+                        val fb = (res.get(0) as ai.onnxruntime.OnnxTensor).floatBuffer
+                        if (fb.remaining() < 3 * plane) return@runCatching null
+                        fb.get(out, 0, 3 * plane)
                     }
                 }
             }
         }
+        // Back to the crop's size (bilinear), blended in by the soft hole.
+        val result = px.copyOf()
+        for (y in 0 until chh) {
+            val fy = ((y + 0.5f) * size / chh - 0.5f).coerceIn(0f, (size - 1).toFloat())
+            val y0 = fy.toInt(); val y1 = min(y0 + 1, size - 1); val ty = fy - y0
+            for (x in 0 until cw) {
+                val i = (ct + y) * w + cl + x
+                val k = hole[i].coerceIn(0f, 1f)
+                if (k <= 0f) continue
+                val fx = ((x + 0.5f) * size / cw - 0.5f).coerceIn(0f, (size - 1).toFloat())
+                val x0 = fx.toInt(); val x1 = min(x0 + 1, size - 1); val tx = fx - x0
+                var rgb = 0
+                for (c in 0..2) {
+                    val base = c * plane
+                    val top = out[base + y0 * size + x0] * (1 - tx) + out[base + y0 * size + x1] * tx
+                    val bot = out[base + y1 * size + x0] * (1 - tx) + out[base + y1 * size + x1] * tx
+                    val v = (top * (1 - ty) + bot * ty).coerceIn(0f, 255f)
+                    val orig = ((px[i] shr (16 - 8 * c)) and 0xFF).toFloat()
+                    rgb = (rgb shl 8) or (orig * (1 - k) + v * k).roundToInt().coerceIn(0, 255)
+                }
+                result[i] = (0xFF shl 24) or rgb
+            }
+        }
+        CrashLog.event(TAG, "AI fill of ${cw}x$chh in ${System.currentTimeMillis() - started} ms")
+        result
     }.onFailure { CrashLog.event(TAG, "AI fill failed; using the simple fill", it) }.getOrNull()
 
     private inline fun meanWhere(a: FloatArray, test: (Float) -> Boolean): Float {

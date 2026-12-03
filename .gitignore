@@ -23,4 +23,4 @@ lawnWithQuickstep/release
 
 # Pane depth model, downloaded at build time (see .github/workflows/metro-apk.yml)
 lawnchair/assets/pane_depth.onnx
-lawnchair/assets/pane_inpaint.onnx
+lawnchair/assets/pane_lama.onnx

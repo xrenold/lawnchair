@@ -57,11 +57,11 @@ jobs:
             https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx \
             || { rm -f lawnchair/assets/pane_depth.onnx; echo "::warning::Depth model not fetched: this build has no depth parallax."; }
           ls -l lawnchair/assets/pane_depth.onnx || true
-          # AI fill behind the nearer layers (MI-GAN by Picsart, MIT, ~28 MB).
-          curl -fL --retry 3 -o lawnchair/assets/pane_inpaint.onnx \
-            https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx \
-            || { rm -f lawnchair/assets/pane_inpaint.onnx; echo "::warning::Fill model not fetched: depth layers use the simple fill."; }
-          ls -l lawnchair/assets/pane_inpaint.onnx || true
+          # AI fill behind the nearer layers (LaMa, Apache-2.0, int4/int8 export, ~37 MB).
+          curl -fL --retry 3 -o lawnchair/assets/pane_lama.onnx \
+            https://huggingface.co/othytenk/lama-int4-int8/resolve/main/lama_int4_int8_r4.onnx \
+            || { rm -f lawnchair/assets/pane_lama.onnx; echo "::warning::Fill model not fetched: depth layers use the simple fill."; }
+          ls -l lawnchair/assets/pane_lama.onnx || true
 
       - name: Build APK
         run: |
@@ -145,11 +145,11 @@ jobs:
             https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx \
             || { rm -f lawnchair/assets/pane_depth.onnx; echo "::warning::Depth model not fetched: this build has no depth parallax."; }
           ls -l lawnchair/assets/pane_depth.onnx || true
-          # AI fill behind the nearer layers (MI-GAN by Picsart, MIT, ~28 MB).
-          curl -fL --retry 3 -o lawnchair/assets/pane_inpaint.onnx \
-            https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx \
-            || { rm -f lawnchair/assets/pane_inpaint.onnx; echo "::warning::Fill model not fetched: depth layers use the simple fill."; }
-          ls -l lawnchair/assets/pane_inpaint.onnx || true
+          # AI fill behind the nearer layers (LaMa, Apache-2.0, int4/int8 export, ~37 MB).
+          curl -fL --retry 3 -o lawnchair/assets/pane_lama.onnx \
+            https://huggingface.co/othytenk/lama-int4-int8/resolve/main/lama_int4_int8_r4.onnx \
+            || { rm -f lawnchair/assets/pane_lama.onnx; echo "::warning::Fill model not fetched: depth layers use the simple fill."; }
+          ls -l lawnchair/assets/pane_lama.onnx || true
 
       - name: Build Play bundle
         run: |

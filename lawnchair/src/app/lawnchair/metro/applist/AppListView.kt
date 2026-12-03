@@ -497,7 +497,7 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
     /** Re-reads usage in the background, then re-sorts (only while the list is closed or opening). */
     private fun refreshUsage() {
         val ctx = launcher.applicationContext
-        val apps = store.apps.toList()
+        val apps = store.apps.filter { it.componentName?.packageName != launcher.packageName }
         val pkgs = apps.mapNotNull { it.componentName?.packageName }.distinct()
         usageWorker.execute {
             val opens = runCatching { app.lawnchair.metro.data.MetroUsage.appOpens(ctx) }.getOrDefault(emptyMap())
@@ -553,6 +553,8 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
      */
     private fun refreshApps() {
         allApps = store.apps
+            // Pane itself isn't listed: you're already in it (its settings are in Start's menu).
+            .filter { it.componentName?.packageName != launcher.packageName }
             .sortedWith(
                 compareBy<AppInfo> { if (sectionOf(it) == '#') 0 else 1 }
                     .thenBy { sectionOf(it) }

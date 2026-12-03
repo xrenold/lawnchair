@@ -133,8 +133,10 @@ object MetroWidgets {
                     .filter { packageName == null || it.provider.packageName == packageName }
             }
         }.getOrDefault(emptyList())
-            // Widgets meant only for the lock screen or keyguard can't sit on Start.
+            // Widgets meant only for the lock screen or keyguard can't sit on Start; and Pane's own
+            // (Lawnchair's leftovers) aren't offered.
             .filter { it.widgetCategory and AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN != 0 }
+            .filter { it.provider.packageName != context.packageName }
 
     fun hasWidgets(context: Context, packageName: String) = providers(context, packageName).isNotEmpty()
 

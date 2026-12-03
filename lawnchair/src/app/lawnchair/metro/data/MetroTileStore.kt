@@ -142,10 +142,11 @@ class MetroTileStore(private val context: Context) {
                 MetroTile.fromJson(array.getJSONObject(i))?.let(tiles::add)
             }
         }
-        // Drop tiles whose app was uninstalled.
+        // Drop tiles whose app was uninstalled, and any tile for Pane itself (it isn't listed
+        // anywhere: you're already in it, and its settings are in Start's menu).
         return tiles.filter {
             when (it.kind) {
-                MetroTile.Kind.APP -> isLaunchable(it.component)
+                MetroTile.Kind.APP -> it.component.packageName != context.packageName && isLaunchable(it.component)
                 MetroTile.Kind.SHORTCUT -> isInstalled(it.component.packageName)
                 MetroTile.Kind.WIDGET -> it.widgetId != 0
             }

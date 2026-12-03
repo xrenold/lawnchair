@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 object DepthLayers {
 
     private const val TAG = "depth"
-    private const val VERSION = 1
+    private const val VERSION = 2 // 2: directional fill, middle layer only when it's real
     private const val MODEL = "pane_depth.onnx"
 
     /** A cut-out layer: its picture and where it sits in the photo. */
@@ -147,14 +147,24 @@ object DepthLayers {
         CrashLog.event(TAG, "layers: near ${(nearArea * 100).roundToInt()}% (subject ${if (useSubject) "outline" else "depth"}), mid ${(midArea * 100).roundToInt()}%")
         // A flat photo (or one where nothing stands out) gets no layers.
         val hasNear = nearArea in 0.01f..0.75f
-        val hasMid = midArea in 0.02f..0.85f
-        if (!hasNear && !hasMid) return null
+        // The middle layer only when the photo really has three distinct depths: a fair share of
+        // the picture in each, clearly apart from each other. A subject against its backdrop
+        // (a whale, sky and sea) is two layers; a middle layer there only adds seams.
+        val farMean = meanWhere(d) { it < t1 }
+        val midMean = meanWhere(d) { it >= t1 && it < t2 }
+        val nearMean = meanWhere(d) { it >= t2 }
+        val farArea = d.count { it < t1 }.toFloat() / d.size
+        val hasMid = hasNear && midArea in 0.10f..0.60f && farArea >= 0.12f &&
+            midMean - farMean >= 0.22f && nearMean - midMean >= 0.18f
+        CrashLog.event(TAG, "depth bands: far ${"%.2f".format(farMean)}, mid ${"%.2f".format(midMean)}, near ${"%.2f".format(nearMean)}; middle layer ${if (hasMid) "used" else "skipped"}")
+        if (!hasNear) return null
 
-        // 4. The far scene, filled in where nearer layers cover it.
-        val hole = FloatArray(ww * wh) { i -> max(if (hasNear) near[i] else 0f, if (hasMid) mid[i] else 0f) }
-        dilate(hole, ww, wh, 4)
+        // 4. The far scene, filled in where nearer layers cover it. Started a little outside the
+        // layers' edges, so none of their own colour (or soft edge) leaks into the fill.
+        val hole = FloatArray(ww * wh) { i -> max(near[i], if (hasMid) mid[i] else 0f) }
+        dilate(hole, ww, wh, 6)
         boxBlur(hole, ww, wh, 2)
-        val filled = pushPullFill(px, hole, ww, wh)
+        val filled = directionalFill(px, hole, ww, wh)
         val far = Bitmap.createScaledBitmap(Bitmap.createBitmap(filled, ww, wh, Bitmap.Config.ARGB_8888), w, h, true)
             .let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) }
         // The real photo wherever it isn't covered: only the covered parts are filled.
@@ -386,6 +396,79 @@ object DepthLayers {
         boxBlur(a, w, h, radius)
         boxBlur(b, w, h, radius)
         return FloatArray(n) { (a[it] * g[it] + b[it]).coerceIn(0f, 1f) }
+    }
+
+    private inline fun meanWhere(a: FloatArray, test: (Float) -> Boolean): Float {
+        var s = 0.0
+        var n = 0
+        for (v in a) if (test(v)) { s += v; n++ }
+        return if (n == 0) 0f else (s / n).toFloat()
+    }
+
+    /**
+     * Fills the [hole] (0..1, 1 = unknown) of [px] from the nearest known pixel in each of the
+     * four directions, nearer ones counting far more (1/d²). Behind a subject against the sky
+     * that's sky, and near the water it's water, instead of a blend of everything around it
+     * (which came out as a dark smudge: a "shadow" when the subject moved). Then softened
+     * inside the hole so the fill has no streaks.
+     */
+    private fun directionalFill(px: IntArray, hole: FloatArray, w: Int, h: Int): IntArray {
+        val n = w * h
+        val known = BooleanArray(n) { hole[it] < 0.5f }
+        val sr = FloatArray(n); val sg = FloatArray(n); val sb = FloatArray(n); val sw = FloatArray(n)
+        fun add(i: Int, c: Int, dist: Int) {
+            val wgt = 1f / (dist * dist)
+            sr[i] += ((c shr 16) and 0xFF) * wgt
+            sg[i] += ((c shr 8) and 0xFF) * wgt
+            sb[i] += (c and 0xFF) * wgt
+            sw[i] += wgt
+        }
+        // Rows, both ways.
+        for (y in 0 until h) {
+            var last = -1
+            for (x in 0 until w) {
+                val i = y * w + x
+                if (known[i]) last = x else if (last >= 0) add(i, px[y * w + last], x - last)
+            }
+            last = -1
+            for (x in w - 1 downTo 0) {
+                val i = y * w + x
+                if (known[i]) last = x else if (last >= 0) add(i, px[y * w + last], last - x)
+            }
+        }
+        // Columns, both ways.
+        for (x in 0 until w) {
+            var last = -1
+            for (y in 0 until h) {
+                val i = y * w + x
+                if (known[i]) last = y else if (last >= 0) add(i, px[last * w + x], y - last)
+            }
+            last = -1
+            for (y in h - 1 downTo 0) {
+                val i = y * w + x
+                if (known[i]) last = y else if (last >= 0) add(i, px[last * w + x], last - y)
+            }
+        }
+        val r = FloatArray(n); val g = FloatArray(n); val b = FloatArray(n)
+        for (i in 0 until n) {
+            val c = px[i]
+            if (known[i] || sw[i] == 0f) {
+                r[i] = ((c shr 16) and 0xFF).toFloat(); g[i] = ((c shr 8) and 0xFF).toFloat(); b[i] = (c and 0xFF).toFloat()
+            } else {
+                r[i] = sr[i] / sw[i]; g[i] = sg[i] / sw[i]; b[i] = sb[i] / sw[i]
+            }
+        }
+        // Soften the fill (only inside the hole: the real photo stays sharp).
+        val br = r.copyOf().also { boxBlur(it, w, h, 3) }
+        val bg = g.copyOf().also { boxBlur(it, w, h, 3) }
+        val bb = b.copyOf().also { boxBlur(it, w, h, 3) }
+        return IntArray(n) { i ->
+            val k = hole[i].coerceIn(0f, 1f)
+            val rr = (r[i] * (1 - k) + br[i] * k).roundToInt().coerceIn(0, 255)
+            val gg = (g[i] * (1 - k) + bg[i] * k).roundToInt().coerceIn(0, 255)
+            val bbb = (b[i] * (1 - k) + bb[i] * k).roundToInt().coerceIn(0, 255)
+            (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bbb
+        }
     }
 
     /**

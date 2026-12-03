@@ -223,6 +223,31 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
     private var navInset = 0
     private var imeLift = 0
     private val searchHeight = dp(52f).toInt()
+    private val quickHeight = dp(92f).toInt()
+    private val quickBar by lazy { QuickRowView(launcher) }
+
+    /** Search is showing: pulled down, being typed in, or holding a query. */
+    private var searchOpened = false
+    private val searchShown: Boolean get() = searchOpened || search.hasFocus() || isSearching()
+
+    /** Opens search with the keyboard (pulling the list down from the top). */
+    private fun openSearch() {
+        if (searchOpened) return
+        searchOpened = true
+        updateBottom()
+        search.requestFocus()
+        launcher.getSystemService(InputMethodManager::class.java)?.showSoftInput(search, InputMethodManager.SHOW_IMPLICIT)
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        updateBack()
+    }
+
+    /** Search bar or quick row at the bottom, whichever is in use; the list ends above it. */
+    private fun updateBottom() {
+        val showSearch = searchShown
+        search.visibility = if (showSearch) VISIBLE else GONE
+        quickBar.visibility = if (!showSearch && quickBar.count >= 2) VISIBLE else GONE
+        layoutForKeyboard(relayout = true)
+    }
     private val searchMargin = dp(12f).toInt()
 
     private var pan = 0f
@@ -273,12 +298,19 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
         list.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
             private var downX = 0f
             private var downY = 0f
+            private var pullFromTop = false
             override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         downX = e.x
                         downY = e.y
                         lastDownY = e.y
+                        pullFromTop = !rv.canScrollVertically(-1) && !searchShown
+                    }
+                    // Pulled down from the top of the list: search, with the keyboard.
+                    MotionEvent.ACTION_MOVE -> if (pullFromTop && e.y - downY > dp(72f) && abs(e.x - downX) < (e.y - downY) / 2) {
+                        pullFromTop = false
+                        openSearch()
                     }
                     MotionEvent.ACTION_UP -> if (search.hasFocus() && abs(e.x - downX) < dp(10f) && abs(e.y - downY) < dp(10f) &&
                         rv.findChildViewUnder(e.x, e.y) == null
@@ -310,6 +342,11 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
             leftMargin = dp(16f).toInt()
             rightMargin = dp(16f).toInt()
         })
+        // Search is hidden until you pull the list down from the top; the quick row takes its
+        // place at the bottom, in reach of your thumb.
+        search.visibility = GONE
+        quickBar.solid = true
+        addView(quickBar, LayoutParams(LayoutParams.MATCH_PARENT, quickHeight, Gravity.BOTTOM))
 
         // Keep the search bar above the keyboard as it slides up and down.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -346,6 +383,10 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
             override fun afterTextChanged(s: Editable?) {
                 rebuildRows()
                 updateBack()
+                if (s.isNullOrEmpty() && !search.hasFocus()) {
+                    searchOpened = false
+                    updateBottom()
+                }
             }
         })
         search.setOnEditorActionListener { _, actionId, event ->
@@ -358,6 +399,11 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
         }
         search.setOnFocusChangeListener { _, focused ->
             updateBack()
+            // Keyboard away with nothing typed: search hides again, the quick row comes back.
+            if (!focused && !isSearching()) {
+                searchOpened = false
+                post { updateBottom() }
+            }
             // Fallback for keyboards that don't animate their insets.
             if (focused && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 postDelayed({ rootWindowInsets?.let { applyIme(it, relayout = true) } }, 350)
@@ -396,12 +442,19 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
     private fun layoutForKeyboard(relayout: Boolean) {
         (search.layoutParams as LayoutParams).bottomMargin = navInset + searchMargin
         search.translationY = -imeLift.toFloat()
+        (quickBar.layoutParams as? LayoutParams)?.bottomMargin = navInset
         if (relayout) {
-            val reserved = navInset + searchMargin * 2 + searchHeight + imeLift
+            val bottomBar = when {
+                searchShown -> searchMargin * 2 + searchHeight
+                quickBar.visibility == VISIBLE -> quickHeight
+                else -> searchMargin
+            }
+            val reserved = navInset + bottomBar + imeLift
             (list.layoutParams as LayoutParams).bottomMargin = reserved
             (searchPanel.layoutParams as LayoutParams).height = reserved
             // The letters keep their size; while the keyboard is up they're hidden instead.
-            scrubber.bottomInset = (navInset + searchMargin * 2 + searchHeight).toFloat()
+            scrubber.bottomInset = (navInset + bottomBar).toFloat()
+            quickBar.requestLayout()
             updateScrubberVisibility()
             (scrubber.layoutParams as LayoutParams).bottomMargin = 0
             list.requestLayout()
@@ -459,7 +512,7 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
                 quickPicks = quick
                 if (!isOpen) {
                     refreshApps()
-                } else if (quickChanged && search.text.isNullOrEmpty() && layoutManager.findFirstVisibleItemPosition() <= 0 && !turnedAway) {
+                } else if (quickChanged && !searchShown && !turnedAway) {
                     rebuildRows()
                 }
             }
@@ -524,8 +577,10 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
         } else {
             val out = ArrayList<Row>()
             // Still installed (the picks are from the last refresh).
+            // The quick row sits at the bottom, under the list (see quickBar), not in it.
             val quick = quickPicks.filter { q -> allApps.any { it.componentName == q.componentName && it.user == q.user } }
-            if (quick.size >= 2) out += Row.Quick(quick)
+            quickBar.bind(quick)
+            updateBottom()
             var section: Char? = null
             for (app in allApps) {
                 val s = sectionOf(app)
@@ -625,6 +680,8 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
         panel?.close(animate = false)
         hideKeyboard()
         search.setText("")
+        searchOpened = false
+        updateBottom()
         if (animate) {
             animatePan(0f)
         } else {
@@ -865,7 +922,7 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
     private fun launch(info: AppInfo, view: View) {
         startLaunchGuard()
         hideKeyboard()
-        if (!AppOpen.turnstile(launcher) || view === search) {
+        if (!AppOpen.turnstile(launcher) || view === search || view === quickBar) {
             startApp(info, view)
             return
         }
@@ -1116,12 +1173,15 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
         private val iconRect = RectF()
         private var downX = 0f
 
+        /** At the bottom of the list, on black: squares in their tile colour even in window mode. */
+        var solid = false
+
         init {
             isClickable = true
             isLongClickable = true
-            setOnClickListener { slotAt(downX)?.let { a -> if (!touchedSticky()) launch(a, this) } }
+            setOnClickListener { slotAt(downX)?.let { a -> if (solid || !touchedSticky()) launch(a, this) } }
             setOnLongClickListener {
-                if (touchedSticky()) return@setOnLongClickListener true
+                if (!solid && touchedSticky()) return@setOnLongClickListener true
                 val a = slotAt(downX) ?: return@setOnLongClickListener false
                 it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 showAppMenu(a, this)
@@ -1169,7 +1229,8 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
                 squareRect(k, r)
                 val key = a.componentName?.flattenToShortString() ?: ""
                 val base = MetroTheme.tileColor(context, key, 0)
-                square.color = if (windowMode) 0 else base
+                val see = windowMode && !solid
+                square.color = if (see) 0 else base
                 if (Color.alpha(square.color) > 0) canvas.drawRect(r, square)
                 icons[a]?.let { loaded ->
                     val bmp = loaded.bitmap ?: return@let
@@ -1178,8 +1239,8 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
                     val iw = bmp.width * scale
                     val ih = bmp.height * scale
                     iconRect.set(r.centerX() - iw / 2f, r.centerY() - ih / 2f, r.centerX() + iw / 2f, r.centerY() + ih / 2f)
-                    val glyph = if (windowMode) Color.WHITE else MetroTheme.onTileColor(base)
-                    iconPaint.colorFilter = loaded.filterFor(if (windowMode) null else base, glyph)
+                    val glyph = if (see) Color.WHITE else MetroTheme.onTileColor(base)
+                    iconPaint.colorFilter = loaded.filterFor(if (see) null else base, glyph)
                     canvas.drawBitmap(bmp, null, iconRect, iconPaint)
                 }
                 val name = TextUtils.ellipsize((a.title ?: "").toString().lowercase(), label, slotW - dp(8f), TextUtils.TruncateAt.END)

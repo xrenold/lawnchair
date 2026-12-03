@@ -35,7 +35,8 @@ import kotlin.math.roundToInt
 object DepthLayers {
 
     private const val TAG = "depth"
-    private const val VERSION = 2 // 2: directional fill, middle layer only when it's real
+    private const val VERSION = 3 // 3: AI fill behind the nearer layers
+    private const val INPAINT = "pane_inpaint.onnx"
     private const val MODEL = "pane_depth.onnx"
 
     /** A cut-out layer: its picture and where it sits in the photo. */
@@ -164,7 +165,9 @@ object DepthLayers {
         val hole = FloatArray(ww * wh) { i -> max(near[i], if (hasMid) mid[i] else 0f) }
         dilate(hole, ww, wh, 6)
         boxBlur(hole, ww, wh, 2)
-        val filled = directionalFill(px, hole, ww, wh)
+        // An AI fill (MI-GAN) paints what was likely behind them; the simple directional fill
+        // stands in if the model is missing or fails.
+        val filled = aiFill(context, px, hole, ww, wh) ?: directionalFill(px, hole, ww, wh)
         val far = Bitmap.createScaledBitmap(Bitmap.createBitmap(filled, ww, wh, Bitmap.Config.ARGB_8888), w, h, true)
             .let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) }
         // The real photo wherever it isn't covered: only the covered parts are filled.
@@ -397,6 +400,83 @@ object DepthLayers {
         boxBlur(b, w, h, radius)
         return FloatArray(n) { (a[it] * g[it] + b[it]).coerceIn(0f, 1f) }
     }
+
+    /**
+     * MI-GAN (Picsart, MIT), the "pipeline" export: it takes the whole picture and a mask,
+     * crops around what's masked, fills it at 512 px and blends it back. Inputs are 8-bit RGB
+     * and an 8-bit mask (255 = keep, 0 = fill); the layout (channels first or last) is read
+     * from the model so either export works. Null if the model isn't packed or can't run.
+     */
+    private fun aiFill(context: Context, px: IntArray, hole: FloatArray, w: Int, h: Int): IntArray? = runCatching {
+        val bytes = runCatching { context.assets.open(INPAINT).use { it.readBytes() } }.getOrNull() ?: return@runCatching null
+        val started = System.currentTimeMillis()
+        val env = ai.onnxruntime.OrtEnvironment.getEnvironment()
+        val options = ai.onnxruntime.OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) }
+        env.createSession(bytes, options).use { session ->
+            val names = session.inputNames.toList()
+            val infos = session.inputInfo
+            fun shapeOf(name: String) = (infos[name]?.info as? ai.onnxruntime.TensorInfo)?.shape ?: longArrayOf()
+            val maskName = names.firstOrNull { it.contains("mask", ignoreCase = true) } ?: names.getOrNull(1) ?: return@runCatching null
+            val imageName = names.firstOrNull { it != maskName } ?: return@runCatching null
+            // Channels first ([1,3,H,W]) unless the model says channels last ([1,H,W,3] / [H,W,3]).
+            fun channelsLast(shape: LongArray, ch: Long) = shape.isNotEmpty() && shape.last() == ch && (shape.size < 4 || shape[1] != ch)
+            val imgShape = shapeOf(imageName)
+            val maskShape = shapeOf(maskName)
+            val imgLast = channelsLast(imgShape, 3)
+            val maskLast = channelsLast(maskShape, 1)
+            val n = w * h
+            val img = java.nio.ByteBuffer.allocateDirect(3 * n)
+            if (imgLast) {
+                for (i in 0 until n) {
+                    val c = px[i]
+                    img.put(((c shr 16) and 0xFF).toByte()); img.put(((c shr 8) and 0xFF).toByte()); img.put((c and 0xFF).toByte())
+                }
+            } else {
+                for (ch in 0..2) for (i in 0 until n) img.put(((px[i] shr (16 - 8 * ch)) and 0xFF).toByte())
+            }
+            img.rewind()
+            val mask = java.nio.ByteBuffer.allocateDirect(n)
+            for (i in 0 until n) mask.put(if (hole[i] > 0.3f) 0 else 255.toByte())
+            mask.rewind()
+            fun dims(shape: LongArray, ch: Long, last: Boolean): LongArray = when {
+                shape.size == 3 -> if (last) longArrayOf(h.toLong(), w.toLong(), ch) else longArrayOf(ch, h.toLong(), w.toLong())
+                last -> longArrayOf(1, h.toLong(), w.toLong(), ch)
+                else -> longArrayOf(1, ch, h.toLong(), w.toLong())
+            }
+            val u8 = ai.onnxruntime.OnnxJavaType.UINT8
+            ai.onnxruntime.OnnxTensor.createTensor(env, img, dims(imgShape, 3, imgLast), u8).use { imgT ->
+                ai.onnxruntime.OnnxTensor.createTensor(env, mask, dims(maskShape, 1, maskLast), u8).use { maskT ->
+                    session.run(mapOf(imageName to imgT, maskName to maskT)).use { out ->
+                        val t = out.get(0) as ai.onnxruntime.OnnxTensor
+                        val shape = t.info.shape
+                        val outLast = channelsLast(shape, 3)
+                        val values: IntArray = when (t.info.type) {
+                            ai.onnxruntime.OnnxJavaType.UINT8, ai.onnxruntime.OnnxJavaType.INT8 -> {
+                                val bb = t.byteBuffer
+                                IntArray(bb.remaining()) { bb.get().toInt() and 0xFF }
+                            }
+                            else -> {
+                                val fb = t.floatBuffer
+                                IntArray(fb.remaining()) { fb.get().roundToInt().coerceIn(0, 255) }
+                            }
+                        }
+                        if (values.size < 3 * n) return@runCatching null
+                        val result = IntArray(n) { i ->
+                            val r: Int; val g: Int; val b: Int
+                            if (outLast) {
+                                r = values[3 * i]; g = values[3 * i + 1]; b = values[3 * i + 2]
+                            } else {
+                                r = values[i]; g = values[n + i]; b = values[2 * n + i]
+                            }
+                            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                        }
+                        CrashLog.event(TAG, "AI fill (${if (imgLast) "HWC" else "CHW"}) in ${System.currentTimeMillis() - started} ms")
+                        result
+                    }
+                }
+            }
+        }
+    }.onFailure { CrashLog.event(TAG, "AI fill failed; using the simple fill", it) }.getOrNull()
 
     private inline fun meanWhere(a: FloatArray, test: (Float) -> Boolean): Float {
         var s = 0.0

@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 object DepthLayers {
 
     private const val TAG = "depth"
-    private const val VERSION = 5 // 5: subject outline required; the whole subject is erased
+    private const val VERSION = 6 // 6: the subject is blanked out before the AI fill sees it
     private const val INPAINT = "pane_lama.onnx"
     private const val MODEL = "pane_depth.onnx"
 
@@ -533,6 +533,9 @@ object DepthLayers {
                 val hm = max(max(hole[i00], hole[i01]), max(hole[i10], hole[i11]))
                 // Any part of a hole counts as a hole (the model wants a hard mask).
                 mask[o] = if (hm > 0.05f) 1f else 0f
+                // Blank what's to be erased: this export doesn't do it itself, and a model that
+                // can still see the subject paints it back in (a faded copy behind the real one).
+                if (mask[o] > 0f) for (c in 0..2) img[c * plane + o] = 0f
             }
         }
         val env = ai.onnxruntime.OrtEnvironment.getEnvironment()

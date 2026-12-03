@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 object DepthLayers {
 
     private const val TAG = "depth"
-    private const val VERSION = 6 // 6: the subject is blanked out before the AI fill sees it
+    private const val VERSION = 7 // 7: the fill shows through (the photo copy can hold transparency)
     private const val INPAINT = "pane_lama.onnx"
     private const val MODEL = "pane_depth.onnx"
 
@@ -239,7 +239,10 @@ object DepthLayers {
         val out = Bitmap.createScaledBitmap(Bitmap.createBitmap(filled, ww, wh, Bitmap.Config.ARGB_8888), photo.width, photo.height, true)
             .let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) }
         val keep = maskBitmap(FloatArray(ww * wh) { 1f - hole[it] }, ww, wh)
-        val sharp = photo.copy(Bitmap.Config.ARGB_8888, true)
+        // A photo from a JPEG is marked opaque, and so is its copy: masking it then leaves solid
+        // black instead of see-through, hiding the fill (a black subject-shaped hole that showed
+        // the phone's own wallpaper). Mark it as able to hold transparency first.
+        val sharp = photo.copy(Bitmap.Config.ARGB_8888, true).apply { setHasAlpha(true) }
         applyMask(sharp, keep, Rect(0, 0, ww, wh))
         Canvas(out).drawBitmap(sharp, 0f, 0f, null)
         sharp.recycle()

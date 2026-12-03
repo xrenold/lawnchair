@@ -246,10 +246,9 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
         val showSearch = searchShown
         search.visibility = if (showSearch) VISIBLE else GONE
         quickBar.visibility = if (!showSearch && quickBar.count >= 2) VISIBLE else GONE
-        // Over the wallpaper or photo, the recent apps sit straight on it like the rest of the
-        // list; the black strip is only for the search bar (and window mode, where the list is
-        // on black anyway).
-        searchPanel.setBackgroundColor(if (!showSearch && !windowMode) Color.TRANSPARENT else Color.BLACK)
+        // Over the wallpaper or photo, the recent apps and the search bar sit straight on it like
+        // the rest of the list; in window mode the list is on black, and so is the strip.
+        searchPanel.setBackgroundColor(if (windowMode) Color.BLACK else Color.TRANSPARENT)
         layoutForKeyboard(relayout = true)
     }
     private val searchMargin = dp(12f).toInt()
@@ -435,9 +434,18 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
         layoutForKeyboard(relayout = true)
     }
 
+    private var imeWasUp = false
+
     private fun applyIme(insets: WindowInsets, relayout: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
+        val up = insets.isVisible(WindowInsets.Type.ime())
+        if (relayout) {
+            // Keyboard closed (its button, or back) with nothing typed: search goes away and the
+            // recent apps come back. With a query, the results (and the bar) stay.
+            if (imeWasUp && !up && search.hasFocus() && !isSearching()) post { hideKeyboard(); searchOpened = false; updateBottom(); updateBack() }
+            imeWasUp = up
+        }
         imeLift = (ime - navInset).coerceAtLeast(0)
         layoutForKeyboard(relayout)
     }

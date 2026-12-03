@@ -934,14 +934,18 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
     }
 
     /** Shows one of the app's widgets in place of [tile] (asking which, if it has several). */
+    /**
+     * Picks a widget for an app tile: any app's widget, the tile's own app's listed first (a
+     * weather widget on the calendar tile, a music player on the headphones app, and so on).
+     */
     private fun pickWidgetFor(tile: MetroTile) {
-        val widgets = MetroWidgets.providers(launcher, tile.component.packageName)
-        when {
-            widgets.isEmpty() -> Toast.makeText(launcher, "This app has no widgets", Toast.LENGTH_SHORT).show()
-            widgets.size == 1 -> MetroWidgets.add(launcher, widgets[0], forTileId = tile.id)
-            else -> app.lawnchair.metro.widgets.WidgetPicker.show(launcher, widgets) { info ->
-                MetroWidgets.add(launcher, info, forTileId = tile.id)
-            }
+        val widgets = MetroWidgets.providers(launcher)
+        if (widgets.isEmpty()) {
+            Toast.makeText(launcher, "No widgets installed", Toast.LENGTH_SHORT).show()
+            return
+        }
+        app.lawnchair.metro.widgets.WidgetPicker.show(launcher, widgets, firstPackage = tile.component.packageName) { info ->
+            MetroWidgets.add(launcher, info, forTileId = tile.id)
         }
     }
 
@@ -1030,7 +1034,8 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             menu.menu.add(Menu.NONE, MENU_SLIDESHOW, 2, if (prefs.metroPhotoSlideshow.get()) "turn slideshow off" else "turn slideshow on")
         }
         // Showing a widget on an app tile keeps the tile where it is, so it's allowed on a locked layout.
-        if (tile.isApp && tile.widgetId == 0 && MetroWidgets.hasWidgets(launcher, tile.component.packageName)) {
+        // Any widget can go on any app tile (the app's own are listed first).
+        if (tile.isApp && tile.widgetId == 0) {
             menu.menu.add(Menu.NONE, MENU_SHOW_WIDGET, 2, "show widget")
         }
         if (tile.isApp && tile.widgetId != 0) {

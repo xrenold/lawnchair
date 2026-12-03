@@ -25,7 +25,8 @@ object WidgetPicker {
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
-    fun show(activity: Activity, items: List<AppWidgetProviderInfo>, onPick: (AppWidgetProviderInfo) -> Unit) {
+    /** [firstPackage]: an app whose widgets are listed first (the tile's own app). */
+    fun show(activity: Activity, items: List<AppWidgetProviderInfo>, firstPackage: String? = null, onPick: (AppWidgetProviderInfo) -> Unit) {
         val pm = activity.packageManager
         val dp = { v: Float -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, activity.resources.displayMetrics).toInt() }
         lateinit var dialog: Dialog
@@ -36,6 +37,9 @@ object WidgetPicker {
         val collator = java.text.Collator.getInstance()
         val sorted = if (manyApps) {
             items.sortedWith { a, b ->
+                val aFirst = a.provider.packageName == firstPackage
+                val bFirst = b.provider.packageName == firstPackage
+                if (aFirst != bFirst) return@sortedWith if (aFirst) -1 else 1
                 val an = names.getOrPut(a.provider.packageName) { appName(a.provider.packageName) }
                 val bn = names.getOrPut(b.provider.packageName) { appName(b.provider.packageName) }
                 collator.compare(an, bn).takeIf { it != 0 } ?: collator.compare(a.loadLabel(pm) ?: "", b.loadLabel(pm) ?: "")

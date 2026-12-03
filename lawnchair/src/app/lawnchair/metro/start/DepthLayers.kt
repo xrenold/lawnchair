@@ -49,6 +49,15 @@ object DepthLayers {
 
     private fun dir(context: Context) = File(context.filesDir, "depth").apply { mkdirs() }
 
+    /** What the depth step last did, in a few words (shown under the setting). */
+    fun status(context: Context): String =
+        context.getSharedPreferences("metro_depth", Context.MODE_PRIVATE).getString("status", null) ?: "not run yet"
+
+    private fun setStatus(context: Context, text: String) {
+        context.getSharedPreferences("metro_depth", Context.MODE_PRIVATE).edit().putString("status", text).apply()
+        CrashLog.event(TAG, "status: $text")
+    }
+
     /** Whether the depth model was packed into this build. */
     fun available(context: Context): Boolean =
         runCatching { context.assets.openFd(MODEL).close(); true }.getOrElse {
@@ -69,8 +78,18 @@ object DepthLayers {
         executor.execute {
             val result = runCatching {
                 val key = "$VERSION:${photo.length()}:${photo.lastModified()}:${w}x$h"
-                loadSaved(app, key) ?: make(app, photo, w, h)?.also { save(app, key, it) }
-            }.onFailure { CrashLog.event(TAG, "couldn't make depth layers", it) }.getOrNull()
+                setStatus(app, "preparing…")
+                val saved = loadSaved(app, key)
+                if (saved != null) {
+                    setStatus(app, "ready (saved): ${saved.near?.let { "subject" } ?: "no subject"}${saved.mid?.let { ", middle layer" } ?: ""}")
+                    saved
+                } else {
+                    make(app, photo, w, h)?.also { save(app, key, it) }
+                }
+            }.onFailure {
+                CrashLog.event(TAG, "couldn't make depth layers", it)
+                setStatus(app, "failed: ${it.javaClass.simpleName}: ${it.message?.take(80)}")
+            }.getOrNull()
             done(result)
         }
     }
@@ -105,7 +124,10 @@ object DepthLayers {
     // ---- Making them ----
 
     private fun make(context: Context, photoFile: File, w: Int, h: Int): Result? {
-        if (!available(context)) return null
+        if (!available(context)) {
+            setStatus(context, "this build has no depth model")
+            return null
+        }
         val started = System.currentTimeMillis()
         val decoded = BitmapFactory.decodeFile(photoFile.path) ?: return null
         val photo = if (decoded.width == w && decoded.height == h) decoded else Bitmap.createScaledBitmap(decoded, w, h, true)
@@ -124,7 +146,7 @@ object DepthLayers {
         val subject = segmentSubject(context, work)
         val subjectArea = subject?.count { it > 0.5f }?.toFloat()?.div(ww * wh) ?: 0f
         if (subject == null || subjectArea !in 0.02f..0.7f) {
-            CrashLog.event(TAG, "no usable subject outline (${if (subject == null) "unavailable" else "covers ${(subjectArea * 100).roundToInt()}%"}); one layer for now")
+            setStatus(context, "one layer: " + if (subject == null) "Google's subject outline isn't available (yet)" else "no clear subject (outline covers ${(subjectArea * 100).roundToInt()}%)")
             return null
         }
 
@@ -177,19 +199,20 @@ object DepthLayers {
         // The middle layer first: behind the subject it's filled too, and it reaches in behind
         // the subject as far as it plausibly does (its own coverage, spread inwards), so a
         // drifting subject uncovers the middle distance rather than the far scene.
+        var simpleFill = false
         var midSource = photo
         var midAlpha = mid
         if (hasMid) {
             val behindNear = subjectAll.copyOf().also { dilate(it, ww, wh, 6); boxBlur(it, ww, wh, 2) }
             val spread = mid.copyOf().also { boxBlur(it, ww, wh, 12); boxBlur(it, ww, wh, 12) }
             midAlpha = FloatArray(ww * wh) { i -> max(mid[i], (behindNear[i] * (spread[i] * 2.5f)).coerceAtMost(1f)) }
-            val midFilled = aiFill(context, px, behindNear, ww, wh) ?: directionalFill(px, behindNear, ww, wh)
+            val midFilled = aiFill(context, px, behindNear, ww, wh) ?: directionalFill(px, behindNear, ww, wh).also { simpleFill = true }
             midSource = composeFilled(photo, midFilled, behindNear, ww, wh)
         }
         val hole = FloatArray(ww * wh) { i -> max(subjectAll[i], if (hasMid) midAlpha[i] else 0f) }
         dilate(hole, ww, wh, 6)
         boxBlur(hole, ww, wh, 2)
-        val filled = aiFill(context, px, hole, ww, wh) ?: directionalFill(px, hole, ww, wh)
+        val filled = aiFill(context, px, hole, ww, wh) ?: directionalFill(px, hole, ww, wh).also { simpleFill = true }
         val far = composeFilled(photo, filled, hole, ww, wh)
 
         val result = Result(
@@ -199,6 +222,12 @@ object DepthLayers {
         )
         if (midSource !== photo) midSource.recycle()
         CrashLog.event(TAG, "depth layers made in ${System.currentTimeMillis() - started} ms")
+        setStatus(
+            context,
+            "ready: subject ${(nearArea * 100).roundToInt()}%" + (if (hasMid) ", middle layer" else "") +
+                (if (simpleFill) ", simple fill (AI fill unavailable)" else ", AI fill") +
+                " · ${(System.currentTimeMillis() - started) / 1000}s",
+        )
         return result
     }
 

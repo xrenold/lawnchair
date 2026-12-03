@@ -219,6 +219,35 @@ object CrashLog {
         return unseen
     }
 
+    /**
+     * Shares what Pane has been doing lately (no crash needed): the events of this run and the
+     * last one, with the phone and version, so a problem that isn't a crash can be looked at.
+     */
+    fun shareLog(context: Context) {
+        val d = dir(context)
+        val prev = runCatching { File(d, "events_prev.log").readLines().takeLast(150) }.getOrDefault(emptyList())
+        val cur = synchronized(events) { events.toList() }
+        val text = buildString {
+            appendLine("Pane activity log")
+            appendLine("Time: ${now()}")
+            appendLine("Pane: ${runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()}")
+            appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
+            appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            appendLine()
+            appendLine("This run:")
+            cur.forEach { appendLine(it) }
+            if (prev.isNotEmpty()) {
+                appendLine()
+                appendLine("Previous run:")
+                prev.forEach { appendLine(it) }
+            }
+        }
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Pane activity log")
+            .putExtra(Intent.EXTRA_TEXT, text)
+        context.startActivity(Intent.createChooser(send, "Share activity log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     /** Opens the share sheet with a report's text (WhatsApp, email, copy…). */
     fun share(context: Context, report: File) {
         val text = runCatching { report.readText() }.getOrDefault("")

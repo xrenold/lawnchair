@@ -130,7 +130,8 @@ fun MetroPreferenceGroups() {
                     adapter = prefs.metroDepthParallax.getAdapter(),
                     label = "depth parallax",
                     description = "Splits the photo into near, middle and far layers that drift at their own " +
-                        "speeds. Prepared once per photo, on your phone, in a few seconds.",
+                        "speeds. Prepared once per photo, on your phone, in a few seconds.\nLast: " +
+                        app.lawnchair.metro.start.DepthLayers.status(context),
                 )
             }
             ExpandAndShrink(visible = hasPhoto) {
@@ -292,6 +293,11 @@ fun MetroPreferenceGroups() {
                         }
                     }
                 },
+            )
+            ClickablePreference(
+                label = "share activity log",
+                subtitle = "What Pane has been doing lately, for when something looks wrong without crashing.",
+                onClick = { app.lawnchair.metro.CrashLog.shareLog(ctx) },
             )
         }
     }

@@ -246,6 +246,10 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
         val showSearch = searchShown
         search.visibility = if (showSearch) VISIBLE else GONE
         quickBar.visibility = if (!showSearch && quickBar.count >= 2) VISIBLE else GONE
+        // Over the wallpaper or photo, the recent apps sit straight on it like the rest of the
+        // list; the black strip is only for the search bar (and window mode, where the list is
+        // on black anyway).
+        searchPanel.setBackgroundColor(if (!showSearch && !windowMode) Color.TRANSPARENT else Color.BLACK)
         layoutForKeyboard(relayout = true)
     }
     private val searchMargin = dp(12f).toInt()

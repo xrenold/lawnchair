@@ -127,7 +127,11 @@ class PreferenceManager @Inject constructor(
     /** Background dim for legibility: 0 off, 1 auto, 2 auto + stronger. */
     val metroLegibility = IntPref("pref_metroLegibility", 1, recreate)
     /** Background photo split into three depth layers for a deeper parallax (see DepthLayers). */
-    val metroDepthParallax = BoolPref("pref_metroDepthParallax", true, recreate)
+    val metroDepthParallax = BoolPref("pref_metroDepthParallax", true) {
+        // Switching it (off and) on also lets a photo that was paused be tried again.
+        app.lawnchair.metro.start.DepthLayers.retry(context)
+        recreate()
+    }
     /** See-through tiles: "glass" (frosted, with edge highlights) or "clear" (see Glass). */
     val metroTileStyle = StringPref("pref_metroTileStyle", "glass", recreate)
     /** How apps open: "turnstile", "zoom" or "none" (see AppOpen). */

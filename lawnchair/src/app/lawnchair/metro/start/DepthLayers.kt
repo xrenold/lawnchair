@@ -73,26 +73,90 @@ object DepthLayers {
      * Layers for [photo] at [w]×[h] (the size the background draws it at): from the saved copy,
      * or made now. [done] is called on a background thread, with null if there are none.
      */
+    /** Requests waiting on the photo being prepared now (Start rebuilt meanwhile): answered together. */
+    private val waiting = HashMap<String, MutableList<(Result?) -> Unit>>()
+
     fun request(context: Context, photo: File, w: Int, h: Int, done: (Result?) -> Unit) {
         val app = context.applicationContext
+        val key = "$VERSION:${photo.length()}:${photo.lastModified()}:${w}x$h"
+        // Already being prepared: wait for that instead of queueing the same work again.
+        synchronized(waiting) {
+            waiting[key]?.let { it += done; return }
+            waiting[key] = mutableListOf(done)
+        }
         executor.execute {
             val result = runCatching {
-                val key = "$VERSION:${photo.length()}:${photo.lastModified()}:${w}x$h"
-                setStatus(app, "preparing…")
                 val saved = loadSaved(app, key)
                 if (saved != null) {
                     setStatus(app, "ready (saved): ${saved.near?.let { "subject" } ?: "no subject"}${saved.mid?.let { ", middle layer" } ?: ""}")
                     saved
+                } else if (gaveUp(app, key)) {
+                    null
                 } else {
-                    make(app, photo, w, h)?.also { save(app, key, it) }
+                    // Noted before starting, cleared after: if Pane is closed meanwhile (the models
+                    // need a lot of memory), the next start knows, and stops after two tries
+                    // instead of being closed the same way every time.
+                    begin(app, key)
+                    make(app, photo, w, h).also { r ->
+                        r?.let { setStatus(app, "saving…"); save(app, key, it) }
+                        finish(app)
+                    }
                 }
             }.onFailure {
                 CrashLog.event(TAG, "couldn't make depth layers", it)
                 setStatus(app, "failed: ${it.javaClass.simpleName}: ${it.message?.take(80)}")
+                finish(app)
             }.getOrNull()
-            done(result)
+            val callbacks = synchronized(waiting) { waiting.remove(key).orEmpty() }
+            callbacks.forEach { it(result) }
         }
     }
+
+    private fun prefs(context: Context) = context.getSharedPreferences("metro_depth", Context.MODE_PRIVATE)
+
+    private fun begin(context: Context, key: String) {
+        val p = prefs(context)
+        val tries = if (p.getString("running", null) == key) p.getInt("tries", 0) + 1 else 1
+        p.edit().putString("running", key).putInt("tries", tries).putLong("startedAt", System.currentTimeMillis()).commit()
+        setStatus(context, if (tries > 1) "preparing… (try $tries: Pane was closed during the last one)" else "preparing…")
+    }
+
+    private fun finish(context: Context) {
+        prefs(context).edit().remove("running").remove("tries").apply()
+    }
+
+    /**
+     * Pane was closed twice while preparing this photo: don't try again for a few hours (or until
+     * depth parallax is switched off and on), so it isn't closed every time it starts.
+     */
+    private fun gaveUp(context: Context, key: String): Boolean {
+        val p = prefs(context)
+        if (p.getString("running", null) != key || p.getInt("tries", 0) < 2) return false
+        if (System.currentTimeMillis() - p.getLong("startedAt", 0) > 6 * 3_600_000L) return false
+        setStatus(context, "paused: Pane was closed twice while preparing this photo (likely low memory). Turn depth parallax off and on to try again.")
+        return true
+    }
+
+    /** Lets a paused photo be tried again (depth parallax switched on). */
+    fun retry(context: Context) {
+        prefs(context).edit().remove("running").remove("tries").apply()
+    }
+
+    /**
+     * The model packed in the app, as a file (copied out once): ONNX Runtime reads it from there
+     * itself, instead of Pane loading tens of MB into its own memory first.
+     */
+    private fun modelFile(context: Context, asset: String): File? = runCatching {
+        val dir = File(context.noBackupFilesDir, "models").apply { mkdirs() }
+        val out = File(dir, asset)
+        val size = runCatching { context.assets.openFd(asset).use { it.length } }.getOrDefault(-1L)
+        if (!out.exists() || (size > 0 && out.length() != size)) {
+            val tmp = File(dir, "$asset.tmp")
+            context.assets.open(asset).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            tmp.renameTo(out)
+        }
+        out
+    }.getOrNull()
 
     // ---- Saved layers ----
 
@@ -144,6 +208,7 @@ object DepthLayers {
         // behind it. Depth alone can't tell a subject from the ground in front of it (it took the
         // nearby sea along with half a whale), so without an outline there are no layers yet.
         // Nothing is saved then, so it's tried again next time.
+        setStatus(context, "finding the subject…")
         val outline = segmentSubjects(context, work)
         val subject = outline?.main
         val subjectArea = subject?.count { it > 0.5f }?.toFloat()?.div(ww * wh) ?: 0f
@@ -176,6 +241,7 @@ object DepthLayers {
             CrashLog.event(TAG, "middle layer: ${(outline?.count ?: 1) - 1} other subject(s), ${"%.1f".format(mid.average() * 100)}%")
         } else {
             mid = FloatArray(ww * wh)
+            setStatus(context, "measuring depth…")
             val depth = estimateDepth(context, photo, ww, wh)
             if (depth != null) {
                 normalize(depth)
@@ -223,6 +289,7 @@ object DepthLayers {
         val hole = FloatArray(ww * wh) { i -> max(max(subjectAll[i], othersAll?.get(i) ?: 0f), if (hasMid) midAlpha[i] else 0f) }
         dilate(hole, ww, wh, 6)
         boxBlur(hole, ww, wh, 2)
+        setStatus(context, "AI fill behind the subject…")
         val filled = aiFill(context, px, hole, ww, wh) ?: directionalFill(px, hole, ww, wh).also { simpleFill = true }
         val far = composeFilled(photo, filled, hole, ww, wh)
 
@@ -317,7 +384,7 @@ object DepthLayers {
             chw[plane + i] = (((c shr 8) and 0xFF) / 255f - mean[1]) / std[1]
             chw[2 * plane + i] = ((c and 0xFF) / 255f - mean[2]) / std[2]
         }
-        val model = context.assets.open(MODEL).use { it.readBytes() }
+        val model = modelFile(context, MODEL)?.path ?: return null
         val env = ai.onnxruntime.OrtEnvironment.getEnvironment()
         val options = ai.onnxruntime.OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(4)
@@ -396,12 +463,13 @@ object DepthLayers {
             var result: com.google.mlkit.vision.segmentation.subject.SubjectSegmentationResult? = null
             var lastError: Throwable? = null
             // While the model downloads, processing fails ("waiting for the module"): try again.
-            for (attempt in 0 until 12) {
+            for (attempt in 0 until 6) {
                 try {
                     result = com.google.android.gms.tasks.Tasks.await(client.process(image), 20, sec)
                     break
                 } catch (e: Exception) {
                     lastError = e
+                    setStatus(context, "waiting for Google's subject outline model…")
                     Thread.sleep(5000)
                 }
             }
@@ -551,7 +619,7 @@ object DepthLayers {
      * packed or can't run (the caller then uses the simple fill).
      */
     private fun aiFill(context: Context, px: IntArray, hole: FloatArray, w: Int, h: Int): IntArray? = runCatching {
-        val bytes = runCatching { context.assets.open(INPAINT).use { it.readBytes() } }.getOrNull() ?: return@runCatching null
+        val bytes = modelFile(context, INPAINT)?.path ?: return@runCatching null
         val started = System.currentTimeMillis()
         // The hole's box, with room around it for the model to see what surrounds it.
         var l = w; var t = h; var r = -1; var b = -1

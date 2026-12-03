@@ -43,6 +43,16 @@ class BounceScrollView(context: Context) : ScrollView(context) {
         addUpdateListener { _, value, _ -> applyOffset(value) }
     }
 
+    /**
+     * Flings top out at half Android's usual limit, so a hard flick glides and the background's
+     * parallax can be seen rather than blurring past. Gentle flicks are unchanged.
+     */
+    private val maxFling = android.view.ViewConfiguration.get(context).scaledMaximumFlingVelocity / 2
+
+    override fun fling(velocityY: Int) {
+        super.fling(velocityY.coerceIn(-maxFling, maxFling))
+    }
+
     private var touching = false
     private var lastY = 0f
 

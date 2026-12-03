@@ -125,6 +125,14 @@ fun MetroPreferenceGroups() {
                     "background takes the album's colours, and goes back when the music stops.",
                 onClick = { app.lawnchair.metro.start.BackgroundPreviewActivity.startGradient(context) },
             )
+            ExpandAndShrink(visible = hasPhoto && app.lawnchair.metro.start.DepthLayers.available(context)) {
+                SwitchPreference(
+                    adapter = prefs.metroDepthParallax.getAdapter(),
+                    label = "depth parallax",
+                    description = "Splits the photo into near, middle and far layers that drift at their own " +
+                        "speeds. Prepared once per photo, on your phone, in a few seconds.",
+                )
+            }
             ExpandAndShrink(visible = hasPhoto) {
                 ClickablePreference(
                     label = "use system wallpaper instead",

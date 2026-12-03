@@ -136,6 +136,8 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             val bg = ParallaxBackgroundView(launcher)
             bg.load()
             bg.glass = glass
+            // Depth layers for photos (not generated gradients: nothing to separate there).
+            if (prefs.metroDepthParallax.get() && prefs.metroBackgroundKind.get() != "gradient") bg.loadDepth()
             if (bg.hasImage) {
                 addView(bg, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
                 parallax = bg

@@ -63,6 +63,8 @@ class ParallaxBackgroundView(context: Context) : View(context) {
         }
         dimBaked = false
         frosted = null
+        layers = null
+        frostedLayers.clear()
         invalidate()
     }
 
@@ -78,9 +80,15 @@ class ParallaxBackgroundView(context: Context) : View(context) {
             invalidate()
         }
     private var frosted: Bitmap? = null
+    private val frostedLayers = java.util.IdentityHashMap<Bitmap, Bitmap?>()
 
     private fun frostedOf(src: Bitmap): Bitmap? {
+        if (src !== bitmap) return frostedLayers.getOrPut(src) { makeFrosted(src) }
         frosted?.let { return it }
+        return makeFrosted(src).also { frosted = it }
+    }
+
+    private fun makeFrosted(src: Bitmap): Bitmap? {
         return runCatching {
             val w = (src.width / 6).coerceAtLeast(8)
             val h = (src.height / 6).coerceAtLeast(8)
@@ -92,7 +100,7 @@ class ParallaxBackgroundView(context: Context) : View(context) {
             val out = if (small.isMutable && small !== src) small else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             out.setPixels(px, 0, w, 0, 0, w, h)
             out
-        }.getOrNull().also { frosted = it }
+        }.getOrNull()
     }
 
     /** Box blur of radius [r], horizontal then vertical, in place. */
@@ -146,22 +154,85 @@ class ParallaxBackgroundView(context: Context) : View(context) {
         val bmp = bitmap ?: return
         if (dimBaked) return
         dimBaked = true
+        dimAlpha = alpha
         if (alpha <= 0f) return
+        layers?.let { dimLayers(it, alpha) }
         val target = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true).also { bitmap = it }
         Canvas(target).drawColor(android.graphics.Color.argb((alpha * 255).toInt(), 0, 0, 0))
         frosted = null // made again from the dimmed photo
         invalidate()
     }
 
-    /** 0 at the top of Start, 1 at the bottom. Only moves the view: no redraw needed. */
+    /** 0 at the top of Start, 1 at the bottom. Only moves the view (and the depth layers). */
     fun setScrollFraction(fraction: Float) {
         progress = fraction
         translationY = -fraction * (height - height / (1 + travel))
+        if (layers != null) invalidate()
     }
 
     /** 0 on Start, 1 with the app list open: the photo drifts left as the list slides in. */
     fun setPanFraction(fraction: Float) {
+        pan = fraction
         translationX = -fraction * (width - width / (1 + travelX))
+        if (layers != null) invalidate()
+    }
+
+    // ---- Depth layers (see DepthLayers) ----
+
+    private var pan = 0f
+    private var dimAlpha = 0f
+    private var layers: DepthLayers.Result? = null
+    private val layerDst = RectF()
+
+    /** How much further than the far scene the middle and near layers drift. */
+    private val midDepth = 0.25f
+    private val nearDepth = 0.55f
+
+    /** Asks for the photo's depth layers; once ready, the photo drifts in three layers. */
+    fun loadDepth() {
+        val bmp = bitmap ?: return
+        val w = bmp.width
+        val h = bmp.height
+        DepthLayers.request(context, file(context), w, h) { result ->
+            post {
+                val current = bitmap ?: return@post
+                if (result == null || result.far.width != current.width || result.far.height != current.height) return@post
+                if (dimBaked && dimAlpha > 0f) dimLayers(result, dimAlpha)
+                layers = result
+                // The far scene replaces the photo (it is the photo, filled in behind the cut-outs).
+                bitmap = result.far
+                frosted = null
+                frostedLayers.clear()
+                invalidate()
+            }
+        }
+    }
+
+    private fun dimLayers(r: DepthLayers.Result, alpha: Float) {
+        val a = (alpha * 255).toInt()
+        if (r.far !== bitmap) Canvas(r.far).drawColor(android.graphics.Color.argb(a, 0, 0, 0))
+        val atop = Paint().apply {
+            color = android.graphics.Color.argb(a, 0, 0, 0)
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
+        }
+        listOfNotNull(r.mid, r.near).forEach { l ->
+            if (l.bitmap.isMutable) Canvas(l.bitmap).drawRect(0f, 0f, l.bitmap.width.toFloat(), l.bitmap.height.toFloat(), atop)
+        }
+    }
+
+    /** Draws a cut-out [layer] over the far scene, shifted by its extra drift. */
+    private fun drawLayer(canvas: Canvas, layer: DepthLayers.Layer, scale: Float, extra: Float) {
+        val rangeY = height - height / (1 + travel)
+        val rangeX = width - width / (1 + travelX)
+        // Nearer things move further: around the middle of the scroll, so the edges of the far
+        // scene never have to show more than they hold.
+        val dy = -(progress - 0.5f) * rangeY * extra
+        val dx = -(pan - 0.5f) * rangeX * extra
+        val bmp = if (glass) frostedOf(layer.bitmap) ?: layer.bitmap else layer.bitmap
+        val left = dst.left + layer.x * scale + dx
+        val top = dst.top + layer.y * scale + dy
+        layerDst.set(left, top, left + layer.bitmap.width * scale, top + layer.bitmap.height * scale)
+        canvas.drawBitmap(bmp, null, layerDst, paint)
     }
 
     /** Frosted-glass blur behind the app list (Android 12+). */
@@ -273,6 +344,10 @@ class ParallaxBackgroundView(context: Context) : View(context) {
         val h = bmp.height * scale
         dst.set((boxW - w) / 2f, (boxH - h) / 2f, (boxW - w) / 2f + w, (boxH - h) / 2f + h)
         canvas.drawBitmap(bmp, null, dst, paint)
+        val l = layers ?: return
+        val photoScale = maxOf(boxW / sharp.width, boxH / sharp.height)
+        l.mid?.let { drawLayer(canvas, it, photoScale, midDepth) }
+        l.near?.let { drawLayer(canvas, it, photoScale, nearDepth) }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

@@ -126,6 +126,8 @@ class PreferenceManager @Inject constructor(
     val metroLiveTiles = BoolPref("pref_metroLiveTiles", true, recreate)
     /** Background dim for legibility: 0 off, 1 auto, 2 auto + stronger. */
     val metroLegibility = IntPref("pref_metroLegibility", 1, recreate)
+    /** Background photo split into three depth layers for a deeper parallax (see DepthLayers). */
+    val metroDepthParallax = BoolPref("pref_metroDepthParallax", true, recreate)
     /** See-through tiles: "glass" (frosted, with edge highlights) or "clear" (see Glass). */
     val metroTileStyle = StringPref("pref_metroTileStyle", "glass", recreate)
     /** How apps open: "turnstile", "zoom" or "none" (see AppOpen). */

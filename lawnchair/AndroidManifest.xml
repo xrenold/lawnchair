@@ -44,6 +44,10 @@
         tools:node="remove" />
 
     <application>
+        <!-- Pane depth parallax: have Play services fetch ML Kit's subject outline model at install. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="subject_segment" />
         <meta-data
             android:name="preloaded_fonts"
             android:resource="@array/preloaded_fonts" />

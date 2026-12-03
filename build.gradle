@@ -273,6 +273,9 @@ android {
             applicationId 'app.pane.launcher'
             dimension "channel"
             buildConfigField "boolean", "PHOTO_PICKER_ONLY", "false"
+            // One APK for every phone: only the 64-bit ARM libraries (all current phones), or
+            // the depth model's runtime alone would add one copy per processor type.
+            ndk { abiFilters 'arm64-v8a' }
         }
 
         nightly {
@@ -431,6 +434,9 @@ dependencies {
 //    withQuickstepImplementation projects.compose
     withQuickstepImplementation projects.modules.widgetpicker
     implementation libs.androidx.dynamicanimation
+    // Pane depth parallax: on-device depth model (ONNX Runtime) and subject outlines (ML Kit).
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0'
+    implementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1'
 
     implementation fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'SystemUI-statsd-16.jar')
     implementation fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'WindowManager-Shell-16.jar')

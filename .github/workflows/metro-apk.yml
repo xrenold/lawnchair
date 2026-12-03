@@ -48,6 +48,16 @@ jobs:
           mkdir -p ~/.android
           cp metro/debug.keystore ~/.android/debug.keystore
 
+      # Pane's depth parallax model (Depth Anything V2 Small, Apache-2.0, 8-bit, ~27 MB), packed
+      # into the app. Not kept in git. If it can't be fetched the app builds without depth.
+      - name: Fetch depth model
+        run: |
+          mkdir -p lawnchair/assets
+          curl -fL --retry 3 -o lawnchair/assets/pane_depth.onnx \
+            https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx \
+            || { rm -f lawnchair/assets/pane_depth.onnx; echo "::warning::Depth model not fetched: this build has no depth parallax."; }
+          ls -l lawnchair/assets/pane_depth.onnx || true
+
       - name: Build APK
         run: |
           set -o pipefail
@@ -120,6 +130,16 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
             echo "keyPassword=$KEY_PASSWORD"
           } > keystore.properties
+
+      # Pane's depth parallax model (Depth Anything V2 Small, Apache-2.0, 8-bit, ~27 MB), packed
+      # into the app. Not kept in git. If it can't be fetched the app builds without depth.
+      - name: Fetch depth model
+        run: |
+          mkdir -p lawnchair/assets
+          curl -fL --retry 3 -o lawnchair/assets/pane_depth.onnx \
+            https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx \
+            || { rm -f lawnchair/assets/pane_depth.onnx; echo "::warning::Depth model not fetched: this build has no depth parallax."; }
+          ls -l lawnchair/assets/pane_depth.onnx || true
 
       - name: Build Play bundle
         run: |

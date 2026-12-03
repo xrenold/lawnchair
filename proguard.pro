@@ -37,3 +37,6 @@
 # debug builds it's tested as.
 -keep class app.lawnchair.metro.** { *; }
 -keep class app.lawnchair.ui.preferences.destinations.Metro** { *; }
+
+# Pane depth parallax: ONNX Runtime is reached through JNI.
+-keep class ai.onnxruntime.** { *; }

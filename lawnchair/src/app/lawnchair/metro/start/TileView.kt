@@ -611,10 +611,6 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         drawWidgetLabel(canvas)
-        if (isWindow && Glass.on && !lifted) {
-            // Glass: light catching the tile's edge, brightest at the top-left.
-            Glass.drawEdge(canvas, 0f, 0f, width.toFloat(), height.toFloat(), resources.displayMetrics.density)
-        }
         if (pressShade > 0f) {
             shadePaint.color = Color.argb((pressShade * 0.28f * 255).toInt(), 0, 0, 0)
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), shadePaint)

@@ -1,6 +1,5 @@
 package app.lawnchair.metro.applist
 
-import app.lawnchair.metro.theme.Glass
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.ActivityOptions
@@ -1172,9 +1171,6 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
                 val base = MetroTheme.tileColor(context, key, 0)
                 square.color = if (windowMode) 0 else base
                 if (Color.alpha(square.color) > 0) canvas.drawRect(r, square)
-                if (windowMode && Glass.on) {
-                    Glass.drawEdge(canvas, r.left, r.top, r.right, r.bottom, resources.displayMetrics.density)
-                }
                 icons[a]?.let { loaded ->
                     val bmp = loaded.bitmap ?: return@let
                     val box = r.width() * (if (loaded.monochrome) 0.56f else 0.5f)
@@ -1283,10 +1279,6 @@ class AppListView(private val launcher: LawnchairLauncher) : FrameLayout(launche
             val base = MetroTheme.tileColor(context, key, 0)
             square.color = if (windowMode) 0 else base
             if (Color.alpha(square.color) > 0) canvas.drawRect(r, square)
-            // Glass: the same edge light as the Start tiles.
-            if (windowMode && Glass.on) {
-                Glass.drawEdge(canvas, r.left, r.top, r.right, r.bottom, resources.displayMetrics.density)
-            }
             icon?.let { bmp ->
                 val box = s * (if (mono) 0.56f else 0.5f)
                 val scale = box / maxOf(bmp.width, bmp.height)

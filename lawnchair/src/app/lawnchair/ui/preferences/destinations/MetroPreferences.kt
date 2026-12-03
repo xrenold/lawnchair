@@ -85,7 +85,7 @@ fun MetroPreferenceGroups() {
                 adapter = prefs.metroTileStyle.getAdapter(),
                 label = "tile style",
                 entries = listOf(
-                    ListPreferenceEntry(app.lawnchair.metro.theme.Glass.GLASS) { "glass (frosted, with edge light)" },
+                    ListPreferenceEntry(app.lawnchair.metro.theme.Glass.GLASS) { "glass (frosted)" },
                     ListPreferenceEntry(app.lawnchair.metro.theme.Glass.CLEAR) { "clear" },
                 ),
             )

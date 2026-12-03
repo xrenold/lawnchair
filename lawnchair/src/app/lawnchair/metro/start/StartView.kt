@@ -1089,8 +1089,9 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
                     commit(view)
                 }
                 item.itemId == MENU_CHANGE_WIDGET -> {
-                    val widgets = MetroWidgets.providers(launcher, tile.component.packageName)
-                    app.lawnchair.metro.widgets.WidgetPicker.show(launcher, widgets) { info ->
+                    // Any widget; the current app's first.
+                    val widgets = MetroWidgets.providers(launcher)
+                    app.lawnchair.metro.widgets.WidgetPicker.show(launcher, widgets, firstPackage = tile.component.packageName) { info ->
                         if (tile.isApp) {
                             // The old widget is let go once the new one is on the tile.
                             MetroWidgets.add(launcher, info, forTileId = tile.id)

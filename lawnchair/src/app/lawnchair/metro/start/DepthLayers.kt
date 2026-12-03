@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 object DepthLayers {
 
     private const val TAG = "depth"
-    private const val VERSION = 4 // 4: LaMa fill, middle layer filled behind the subject
+    private const val VERSION = 5 // 5: subject outline required; the whole subject is erased
     private const val INPAINT = "pane_lama.onnx"
     private const val MODEL = "pane_depth.onnx"
 
@@ -117,7 +117,18 @@ object DepthLayers {
         val px = IntArray(ww * wh)
         work.getPixels(px, 0, ww, 0, 0, ww, wh)
 
-        // 1. Depth (bigger = nearer), at the working size.
+        // 1. The subject's outline (ML Kit). It's what the near layer is, and what gets erased from
+        // the layers behind it: depth alone can't tell a subject from the ground in front of it
+        // (it took the nearby sea along with half a whale), so without an outline there are no
+        // layers yet. Nothing is saved then, so it's tried again next time.
+        val subject = segmentSubject(context, work)
+        val subjectArea = subject?.count { it > 0.5f }?.toFloat()?.div(ww * wh) ?: 0f
+        if (subject == null || subjectArea !in 0.02f..0.7f) {
+            CrashLog.event(TAG, "no usable subject outline (${if (subject == null) "unavailable" else "covers ${(subjectArea * 100).roundToInt()}%"}); one layer for now")
+            return null
+        }
+
+        // 2. Depth (bigger = nearer), at the working size, for the middle layer.
         val depth = estimateDepth(context, photo, ww, wh) ?: return null
         normalize(depth)
         // Sharpen its edges against the photo itself.
@@ -127,25 +138,24 @@ object DepthLayers {
         }
         val d = guidedFilter(luma, depth, ww, wh, radius = 6, eps = 0.0025f)
 
-        // 2. The subject's outline, if ML Kit can give one.
-        val subject = segmentSubject(work)
-
-        // 3. Three layers.
+        // 3. Layers: the subject, and (for busy photos) a middle distance.
         val t2 = otsu(d, 0f, 1f)
         val t1 = otsu(d, 0f, t2)
         val near = FloatArray(ww * wh)
         val mid = FloatArray(ww * wh)
-        val subjectArea = subject?.count { it > 0.5f }?.toFloat()?.div(ww * wh) ?: 0f
-        val useSubject = subject != null && subjectArea in 0.02f..0.7f
+        // What's erased behind the subject reaches out to its faintest edge (spray, hair), so
+        // no part of it is left behind in the layers below.
+        val subjectAll = FloatArray(ww * wh)
         for (i in near.indices) {
-            near[i] = if (useSubject) smooth(0.35f, 0.65f, subject!![i]) else smooth(t2 - 0.03f, t2 + 0.03f, d[i])
-            mid[i] = smooth(t1 - 0.03f, t1 + 0.03f, d[i]) * (1f - near[i])
+            near[i] = smooth(0.35f, 0.65f, subject[i])
+            subjectAll[i] = smooth(0.08f, 0.3f, subject[i])
+            mid[i] = smooth(t1 - 0.03f, t1 + 0.03f, d[i]) * (1f - subjectAll[i])
         }
         boxBlur(near, ww, wh, 1)
         boxBlur(mid, ww, wh, 1)
         val nearArea = near.average().toFloat()
         val midArea = mid.average().toFloat()
-        CrashLog.event(TAG, "layers: near ${(nearArea * 100).roundToInt()}% (subject ${if (useSubject) "outline" else "depth"}), mid ${(midArea * 100).roundToInt()}%")
+        CrashLog.event(TAG, "layers: subject ${(nearArea * 100).roundToInt()}%, mid ${(midArea * 100).roundToInt()}%")
         // A flat photo (or one where nothing stands out) gets no layers.
         val hasNear = nearArea in 0.01f..0.75f
         // The middle layer only when the photo really has three distinct depths: a fair share of
@@ -170,13 +180,13 @@ object DepthLayers {
         var midSource = photo
         var midAlpha = mid
         if (hasMid) {
-            val behindNear = near.copyOf().also { dilate(it, ww, wh, 6); boxBlur(it, ww, wh, 2) }
+            val behindNear = subjectAll.copyOf().also { dilate(it, ww, wh, 6); boxBlur(it, ww, wh, 2) }
             val spread = mid.copyOf().also { boxBlur(it, ww, wh, 12); boxBlur(it, ww, wh, 12) }
             midAlpha = FloatArray(ww * wh) { i -> max(mid[i], (behindNear[i] * (spread[i] * 2.5f)).coerceAtMost(1f)) }
             val midFilled = aiFill(context, px, behindNear, ww, wh) ?: directionalFill(px, behindNear, ww, wh)
             midSource = composeFilled(photo, midFilled, behindNear, ww, wh)
         }
-        val hole = FloatArray(ww * wh) { i -> max(near[i], if (hasMid) midAlpha[i] else 0f) }
+        val hole = FloatArray(ww * wh) { i -> max(subjectAll[i], if (hasMid) midAlpha[i] else 0f) }
         dilate(hole, ww, wh, 6)
         boxBlur(hole, ww, wh, 2)
         val filled = aiFill(context, px, hole, ww, wh) ?: directionalFill(px, hole, ww, wh)
@@ -313,21 +323,45 @@ object DepthLayers {
 
     // ---- Subject outline (ML Kit) ----
 
-    private fun segmentSubject(bmp: Bitmap): FloatArray? = runCatching {
+    /**
+     * The subject's outline from ML Kit. Its model comes through Play services; the manifest asks
+     * for it at install, but that may not happen for an APK installed outside the Play Store, so
+     * it's asked for here too and waited for (a minute at most).
+     */
+    private fun segmentSubject(context: Context, bmp: Bitmap): FloatArray? = runCatching {
         val options = com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions.Builder()
             .enableForegroundConfidenceMask()
             .build()
         val client = com.google.mlkit.vision.segmentation.subject.SubjectSegmentation.getClient(options)
         try {
+            val sec = java.util.concurrent.TimeUnit.SECONDS
+            runCatching {
+                val installer = com.google.android.gms.common.moduleinstall.ModuleInstall.getClient(context)
+                val request = com.google.android.gms.common.moduleinstall.ModuleInstallRequest.newBuilder().addApi(client).build()
+                val response = com.google.android.gms.tasks.Tasks.await(installer.installModules(request), 30, sec)
+                if (!response.areModulesAlreadyInstalled()) CrashLog.event(TAG, "subject outline model downloading")
+            }.onFailure { CrashLog.event(TAG, "couldn't ask for the subject outline model", it) }
             val image = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)
-            val result = com.google.android.gms.tasks.Tasks.await(client.process(image), 20, java.util.concurrent.TimeUnit.SECONDS)
+            var result: com.google.mlkit.vision.segmentation.subject.SubjectSegmentationResult? = null
+            var lastError: Throwable? = null
+            // While the model downloads, processing fails ("waiting for the module"): try again.
+            for (attempt in 0 until 12) {
+                try {
+                    result = com.google.android.gms.tasks.Tasks.await(client.process(image), 20, sec)
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    Thread.sleep(5000)
+                }
+            }
+            if (result == null) throw lastError ?: IllegalStateException("no outline")
             val mask = result.foregroundConfidenceMask ?: return@runCatching null
             mask.rewind()
             FloatArray(bmp.width * bmp.height).also { mask.get(it) }
         } finally {
             client.close()
         }
-    }.onFailure { CrashLog.event(TAG, "subject outline unavailable; using depth only", it) }.getOrNull()
+    }.onFailure { CrashLog.event(TAG, "subject outline unavailable", it) }.getOrNull()
 
     // ---- Image helpers ----
 

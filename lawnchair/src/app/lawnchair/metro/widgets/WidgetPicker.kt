@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -49,7 +50,37 @@ object WidgetPicker {
         }
         val thumbW = dp(96f)
         val thumbH = dp(72f)
+        // With a tile's own app given: its widgets under its name, then a line and the rest under
+        // "other apps".
+        val grouped = firstPackage != null && manyApps
+        fun header(text: String, line: Boolean) {
+            if (line) {
+                list.addView(
+                    View(activity).apply { setBackgroundColor(0x33FFFFFF) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1f)).apply { topMargin = dp(12f) },
+                )
+            }
+            list.addView(TextView(activity).apply {
+                typeface = PaneFonts.light
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                setTextColor(0xCCFFFFFF.toInt())
+                this.text = text
+                setPadding(0, dp(12f), 0, dp(4f))
+            })
+        }
+        var shownOwn = false
+        var shownOthers = false
         sorted.forEach { info ->
+            if (grouped) {
+                val own = info.provider.packageName == firstPackage
+                if (own && !shownOwn) {
+                    shownOwn = true
+                    header(appName(firstPackage!!).lowercase(), line = false)
+                } else if (!own && !shownOthers) {
+                    shownOthers = true
+                    header("other apps", line = shownOwn)
+                }
+            }
             val image = ImageView(activity).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL

@@ -167,8 +167,9 @@ class TileGridView(context: Context) : ViewGroup(context) {
             val top = positions[i * 2 + 1]
             for (r in top + 1 until top + v.holder().tile.size.rowSpan) if (r <= usedRows) crossing[r] = true
         }
-        // No automatic gap where a group you made starts: its header already separates it.
-        fun clean(r: Int) = r in 2 until usedRows && !crossing[r] && headerRows.none { it == r }
+        // Automatic gaps only among the tiles above your groups: a group you made stays together.
+        val firstHeader = headerRows.minOrNull() ?: Int.MAX_VALUE
+        fun clean(r: Int) = r in 2 until usedRows && r < firstHeader && !crossing[r]
         val out = ArrayList<Int>()
         val screenRows = rowsInViewport(viewport)
         val screenBlocks = maxOf(2, screenRows / 2)

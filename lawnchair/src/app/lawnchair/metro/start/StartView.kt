@@ -1071,6 +1071,15 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             menu.menu.add(Menu.NONE, MENU_CHANGE_WIDGET, 2, "change widget")
             menu.menu.add(Menu.NONE, MENU_SHOW_APP_TILE, 2, "hide widget")
         }
+        if (isWidget) {
+            // Widget size, as for widgets on app tiles: smaller text and spacing, more of it fits.
+            val zoom = menu.menu.addSubMenu(Menu.NONE, MENU_WIDGET_SIZE, 2, "widget size")
+            val current = if (tile.widgetScale == 0) Math.round(WidgetTileView.defaultZoom(launcher) * 100) else tile.widgetScale
+            listOf(100, 85, 70, 60, 50).forEachIndexed { i, pct ->
+                zoom.add(GROUP_ZOOM, pct, i, "$pct%").setCheckable(true).isChecked = pct == current
+            }
+            zoom.setGroupCheckable(GROUP_ZOOM, true, true)
+        }
         if (!locked && isWidget && MetroWidgets.providers(launcher, tile.component.packageName).size > 1) {
             menu.menu.add(Menu.NONE, MENU_CHANGE_WIDGET, 2, "change widget")
         }
@@ -1104,6 +1113,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
                 item.groupId == GROUP_ZOOM -> {
                     tile.widgetScale = item.itemId
                     commit(view)
+                    (view as? WidgetTileView)?.applyZoom()
                 }
                 item.itemId == MENU_CHANGE_WIDGET -> {
                     // Any widget; the current app's first.
@@ -1427,14 +1437,14 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         val rest = others.filter { it !== d.view && it !== d.newHeader }
         val lastBottom = rest.maxOfOrNull { it.bottom } ?: 0
         // Well below the last group: the tile starts a new group of its own there.
-        val wantNew = target == null && gy > lastBottom + grid.rowPitch * 0.9f
+        val wantNew = target == null && gy > lastBottom + grid.rowPitch * 1.6f
         var newOrder: List<View>? = null
         if (wantNew && d.newHeader == null) {
             val header = createTileView(MetroTile.group(store.nextId(tiles), null))
             grid.addView(header, grid.childCount - if (grid.footer != null) 1 else 0)
             d.newHeader = header
             newOrder = rest + header + d.view
-        } else if (!wantNew && d.newHeader != null && (target != null || gy < lastBottom + grid.rowPitch * 0.6f)) {
+        } else if (!wantNew && d.newHeader != null && (target != null || gy < lastBottom + grid.rowPitch * 1.2f)) {
             // Moved back up: no new group after all.
             val header = d.newHeader!!
             d.newHeader = null
@@ -1458,7 +1468,9 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
                     list.add(at.coerceIn(0, list.size), d.view)
                     list
                 }
-                target == null && gy > lastBottom && others.last() !== d.view -> {
+                // Below the last tiles, or in the empty space beside them in the last row: last in the last group.
+                target == null && others.last() !== d.view && (gy > lastBottom || gy > (rest.maxOfOrNull { it.top } ?: 0)) &&
+                    rest.none { gx >= it.left && gx < it.right && gy >= it.top && gy < it.bottom } -> {
                     others.filter { it !== d.view } + d.view
                 }
                 else -> null

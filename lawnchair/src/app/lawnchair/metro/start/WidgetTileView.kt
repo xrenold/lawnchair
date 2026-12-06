@@ -124,9 +124,47 @@ class WidgetTileView(
         invalidate()
     }
 
+    /**
+     * Widget size: 1 = the widget gets the tile's real size; less tells it the tile is bigger and
+     * shrinks it to fit, so its text and spacing come out smaller and more of it fits.
+     */
+    private val zoom: Float
+        get() = when (tile.widgetScale) {
+            0 -> defaultZoom(context)
+            else -> tile.widgetScale / 100f
+        }
+
+    /** Call after [tile]'s widget size changed. */
+    fun applyZoom() {
+        hostView?.let { MetroWidgets.updateSize(it, (width / zoom).toInt(), (height / zoom).toInt()) }
+        requestLayout()
+        invalidate()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        setMeasuredDimension(w, h)
+        val z = zoom
+        hostView?.measure(
+            MeasureSpec.makeMeasureSpec((w / z).toInt(), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec((h / z).toInt(), MeasureSpec.EXACTLY),
+        )
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val v = hostView ?: return
+        val z = zoom
+        v.pivotX = 0f
+        v.pivotY = 0f
+        v.scaleX = z
+        v.scaleY = z
+        v.layout(0, 0, v.measuredWidth, v.measuredHeight)
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        hostView?.let { MetroWidgets.updateSize(it, w, h) }
+        hostView?.let { MetroWidgets.updateSize(it, (w / zoom).toInt(), (h / zoom).toInt()) }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -153,7 +191,7 @@ class WidgetTileView(
                 downRawY = ev.rawY
                 postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                 // A list inside the widget (notes, mail) scrolls itself rather than Start.
-                if (scrollableAt(this, ev.x, ev.y)) parent?.requestDisallowInterceptTouchEvent(true)
+                if (scrollableAt(this, ev.x / zoom, ev.y / zoom)) parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_MOVE -> if (hypot(ev.rawX - downRawX, ev.rawY - downRawY) >
                 ViewConfiguration.get(context).scaledTouchSlop
@@ -249,6 +287,11 @@ class WidgetTileView(
             if (c is android.view.ViewGroup && scrollableAt(c, cx, cy)) return true
         }
         return false
+    }
+
+    companion object {
+        /** Widget size when you haven't picked one: a little smaller than the tile, like app tiles' widgets. */
+        fun defaultZoom(context: Context): Float = if (MetroTheme.columns(context) >= 6) 0.7f else 0.85f
     }
 
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)

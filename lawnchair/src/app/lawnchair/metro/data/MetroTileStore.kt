@@ -72,6 +72,12 @@ data class MetroTile(
 
     val isGroup: Boolean get() = kind == Kind.GROUP
 
+    /**
+     * Where a group you made ends and Start's own (automatic) tiles carry on: an invisible mark,
+     * so your groups can sit between automatic groups.
+     */
+    val isAutoMark: Boolean get() = kind == Kind.GROUP && component.className == AUTO_MARK
+
     /** Stable key for colour picks and icon caching. */
     val key: String get() = when (kind) {
         Kind.APP -> component.flattenToShortString()
@@ -107,6 +113,10 @@ data class MetroTile(
         const val COLOR_WIDGET = 4
 
         /** A group you made, starting here; [name] is optional. */
+        const val AUTO_MARK = "auto"
+
+        fun autoMark(id: Long) = MetroTile(id, ComponentName("app.pane.group", AUTO_MARK), TileSize.WIDE, kind = Kind.GROUP)
+
         fun group(id: Long, name: String?) = MetroTile(
             id, ComponentName("app.pane.group", "group"), TileSize.WIDE,
             kind = Kind.GROUP, title = name?.trim()?.takeIf { it.isNotEmpty() },

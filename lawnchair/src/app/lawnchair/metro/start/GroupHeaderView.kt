@@ -37,7 +37,13 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
         private set
     override var dragHandler: ((MotionEvent) -> Boolean)? = null
 
-    val name: String? get() = tile.title
+    val name: String? get() = if (isAuto) null else tile.title
+
+    /** The invisible mark where a group you made ends and automatic tiles carry on. */
+    val isAuto: Boolean get() = tile.isAutoMark
+
+    /** Space an automatic mark leaves (set by the grid: the same as an automatic gap). */
+    var autoBand = 0
 
     /** No tiles yet: the header also shows a drop space of [emptyHeight] below it. */
     var empty = false
@@ -49,7 +55,11 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
     var emptyHeight = 0
 
     /** Height of the header itself (above any drop space). */
-    val bandHeight: Int get() = if (name != null) dp(56f) else dp(30f)
+    val bandHeight: Int get() = when {
+        isAuto -> autoBand
+        name != null -> dp(56f)
+        else -> dp(30f)
+    }
 
     private val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = PaneFonts.light
@@ -70,8 +80,9 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
     }
 
     init {
-        isClickable = true
-        isLongClickable = true
+        isClickable = !isAuto
+        isLongClickable = !isAuto
+        if (isAuto) importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         contentDescription = name?.let { "Group $it" } ?: "Group"
     }
 
@@ -88,10 +99,12 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         dragHandler?.let { return it(event) }
+        if (isAuto) return false // empty Start space, as far as touches go
         return super.onTouchEvent(event)
     }
 
     override fun onDraw(canvas: Canvas) {
+        if (isAuto) return
         val band = bandHeight.toFloat()
         val text = name
         if (text != null) {

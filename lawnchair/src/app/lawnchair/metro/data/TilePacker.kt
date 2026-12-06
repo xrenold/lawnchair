@@ -11,6 +11,24 @@ class TilePacker(private val columns: Int) {
 
     private val occupied = ArrayList<BooleanArray>()
 
+    /** First row tiles may go in: a group you made starts below everything before it. */
+    private var floor = 0
+
+    /**
+     * Starts a new group: later tiles go below everything placed so far, from an even row (so
+     * medium tiles stay in 2×2 blocks). Returns the group's first row.
+     */
+    fun startGroup(): Int {
+        floor = usedRows + (usedRows and 1)
+        usedRows = maxOf(usedRows, floor)
+        return floor
+    }
+
+    /** Keeps [rows] rows free from the group's start (an empty group's drop area). */
+    fun reserve(rows: Int) {
+        usedRows = maxOf(usedRows, floor + rows)
+    }
+
     /** Rows touched so far. */
     var usedRows = 0
         private set
@@ -56,7 +74,7 @@ class TilePacker(private val columns: Int) {
         val rowSpan = size.rowSpan
         val aligned = span >= 2
         val alignRows = aligned && rowSpan >= 2
-        var row = 0
+        var row = floor
         while (true) {
             if (alignRows && row % 2 != 0) {
                 row++
@@ -74,5 +92,6 @@ class TilePacker(private val columns: Int) {
     fun copy(): TilePacker = TilePacker(columns).also { other ->
         occupied.forEach { other.occupied += it.copyOf() }
         other.usedRows = usedRows
+        other.floor = floor
     }
 }

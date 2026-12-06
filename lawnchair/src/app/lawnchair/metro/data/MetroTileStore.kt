@@ -63,13 +63,21 @@ data class MetroTile(
 ) {
     /** The colour choice that applies in the current mode. */
     fun colorFor(windowMode: Boolean): Int = if (windowMode) windowColor else color
-    enum class Kind { APP, SHORTCUT, WIDGET }
+    /**
+     * GROUP: not a tile but the start of a group you made: a full-width header (named, or a
+     * thin line) above the tiles that follow it, up to the next one. Start's automatic gaps
+     * still break up the tiles inside each group.
+     */
+    enum class Kind { APP, SHORTCUT, WIDGET, GROUP }
+
+    val isGroup: Boolean get() = kind == Kind.GROUP
 
     /** Stable key for colour picks and icon caching. */
     val key: String get() = when (kind) {
         Kind.APP -> component.flattenToShortString()
         Kind.SHORTCUT -> component.packageName + "#" + shortcutId
         Kind.WIDGET -> "widget#$widgetId"
+        Kind.GROUP -> "group#$id"
     }
 
     val isApp: Boolean get() = kind == Kind.APP
@@ -97,6 +105,12 @@ data class MetroTile(
         const val COLOR_WINDOW = 3
         /** Widget tiles: keep the widget's own look instead of the tile's colour. */
         const val COLOR_WIDGET = 4
+
+        /** A group you made, starting here; [name] is optional. */
+        fun group(id: Long, name: String?) = MetroTile(
+            id, ComponentName("app.pane.group", "group"), TileSize.WIDE,
+            kind = Kind.GROUP, title = name?.trim()?.takeIf { it.isNotEmpty() },
+        )
 
         fun fromJson(o: JSONObject): MetroTile? {
             val cn = ComponentName.unflattenFromString(o.optString("component")) ?: return null
@@ -149,6 +163,7 @@ class MetroTileStore(private val context: Context) {
                 MetroTile.Kind.APP -> it.component.packageName != context.packageName && isLaunchable(it.component)
                 MetroTile.Kind.SHORTCUT -> isInstalled(it.component.packageName)
                 MetroTile.Kind.WIDGET -> it.widgetId != 0
+                MetroTile.Kind.GROUP -> true
             }
         }.toMutableList()
     }

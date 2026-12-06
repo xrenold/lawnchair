@@ -24,6 +24,7 @@ import android.widget.FrameLayout
 import android.widget.PopupMenu
 import app.lawnchair.metro.ui.showPane
 import android.widget.TextView
+import app.lawnchair.metro.ui.PaneDialog
 import android.widget.Toast
 import app.lawnchair.LawnchairLauncher
 import app.lawnchair.metro.data.MetroTile
@@ -894,6 +895,17 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
     }
 
     private fun createTileView(tile: MetroTile): View {
+        if (tile.isGroup) {
+            return GroupHeaderView(launcher, tile).apply {
+                // Tap for the group's menu; hold to drag the whole group.
+                setOnClickListener { showGroupMenu(this) }
+                setOnLongClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    beginDrag(this)
+                    true
+                }
+            }
+        }
         if (tile.kind == MetroTile.Kind.WIDGET) {
             val host = MetroWidgets.createView(launcher, tile.widgetId)
             return WidgetTileView(launcher, tile, host) { beginDrag(it) }.apply {
@@ -987,6 +999,10 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
     }
 
     private fun showTileMenu(view: View) {
+        if (view is GroupHeaderView) {
+            showGroupMenu(view)
+            return
+        }
         val tile = (view as TileHolder).tile
         val isWidget = tile.kind == MetroTile.Kind.WIDGET
         val locked = LayoutLock.isLocked(launcher)
@@ -1052,9 +1068,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
                 zoom.add(GROUP_ZOOM, pct, i, "$pct%").setCheckable(true).isChecked = pct == current
             }
             zoom.setGroupCheckable(GROUP_ZOOM, true, true)
-            if (MetroWidgets.providers(launcher, tile.component.packageName).size > 1) {
-                menu.menu.add(Menu.NONE, MENU_CHANGE_WIDGET, 2, "change widget")
-            }
+            menu.menu.add(Menu.NONE, MENU_CHANGE_WIDGET, 2, "change widget")
             menu.menu.add(Menu.NONE, MENU_SHOW_APP_TILE, 2, "hide widget")
         }
         if (!locked && isWidget && MetroWidgets.providers(launcher, tile.component.packageName).size > 1) {
@@ -1062,6 +1076,9 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         }
         if (!locked) {
             menu.menu.add(Menu.NONE, MENU_LOCK, 2, if (tile.locked) "unlock tile" else "lock tile (auto layout keeps it)")
+            // A group you make starts at this tile (not offered when it's already a group's first).
+            val before = grid.tiles.getOrNull(grid.tiles.indexOf(view) - 1)
+            if (before !is GroupHeaderView) menu.menu.add(Menu.NONE, MENU_NEW_GROUP, 3, "start new group here")
             menu.menu.add(Menu.NONE, MENU_UNPIN, 3, "unpin from start")
         }
         menu.menu.add(Menu.NONE, MENU_INFO, 4, "app info")
@@ -1143,6 +1160,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
                     grid.animateReflow()
                     invalidate()
                 }
+                item.itemId == MENU_NEW_GROUP -> askGroupName("new group") { name -> insertGroupBefore(view, name) }
                 item.itemId == MENU_UNLOCK_LAYOUT -> {
                     LayoutLock.setLocked(launcher, false)
                     Toast.makeText(launcher, "Start unlocked", Toast.LENGTH_SHORT).show()
@@ -1177,6 +1195,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         val menu = PopupMenu(launcher, anchor)
         val locked = LayoutLock.isLocked(launcher)
         if (!locked) menu.menu.add(0, 5, 0, "add widget")
+        if (!locked) menu.menu.add(0, 6, 0, "add group")
         menu.menu.add(0, 4, 1, if (locked) "unlock start layout" else "lock start layout")
         menu.menu.add(0, 3, 2, "pane settings")
         menu.showPane(anchor, onDismiss = { removeView(anchor) }) { item ->
@@ -1193,12 +1212,125 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
                 5 -> app.lawnchair.metro.widgets.WidgetPicker.show(launcher, MetroWidgets.providers(launcher)) { info ->
                     MetroWidgets.add(launcher, info)
                 }
+                // An empty group at the end of Start, to drag tiles into.
+                6 -> askGroupName("add group") { name ->
+                    tiles.add(MetroTile.group(store.nextId(tiles), name))
+                    store.save(tiles)
+                    reload(animate = true)
+                    post { scroller.smoothScrollTo(0, grid.height) }
+                }
             }
             true
         }
     }
 
     private fun openAppList() = launcher.openMetroAppList()
+
+    // ---- Groups you make ------------------------------------------------------------------
+
+    /** The tiles of the group [header] starts: everything after it, up to the next group. */
+    private fun membersOf(header: View): List<View> {
+        val all = grid.tiles
+        val i = all.indexOf(header)
+        if (i < 0) return emptyList()
+        return all.drop(i + 1).takeWhile { it !is GroupHeaderView }
+    }
+
+    /** Asks for a group's name (optional: leave it empty for an unnamed group). */
+    private fun askGroupName(title: String, current: String? = null, onDone: (String?) -> Unit) {
+        val input = android.widget.EditText(launcher).apply {
+            setText(current.orEmpty())
+            hint = "name (optional)"
+            setSingleLine()
+            typeface = app.lawnchair.metro.theme.PaneFonts.regular
+            setTextColor(android.graphics.Color.WHITE)
+            setHintTextColor(0x80FFFFFF.toInt())
+            setSelection(text.length)
+        }
+        PaneDialog.custom(
+            launcher, title, input,
+            buttons = listOf("cancel" to {}, "done" to { onDone(input.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }) }),
+        )
+        input.requestFocus()
+        input.postDelayed({
+            launcher.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }, 150)
+    }
+
+    /** Starts a group you made at [view]: it and the tiles after it (to the next group) move into it. */
+    private fun insertGroupBefore(view: View, name: String?) {
+        val at = tiles.indexOfFirst { it.id == (view as TileHolder).tile.id }
+        if (at < 0) return
+        tiles.add(at, MetroTile.group(store.nextId(tiles), name))
+        store.save(tiles)
+        reload(animate = true)
+    }
+
+    private fun showGroupMenu(header: GroupHeaderView) {
+        val locked = LayoutLock.isLocked(launcher)
+        val menu = PopupMenu(launcher, header)
+        menu.menu.add(0, 1, 0, if (header.name == null) "name group" else "rename group")
+        if (header.name != null) menu.menu.add(0, 2, 1, "remove name")
+        if (!locked) {
+            menu.menu.add(0, 3, 2, "add group below")
+            menu.menu.add(0, 4, 3, "remove group")
+        }
+        menu.showPane(header) { item ->
+            val id = header.tile.id
+            when (item.itemId) {
+                1 -> askGroupName(if (header.name == null) "name group" else "rename group", header.name) { name -> renameGroup(id, name) }
+                2 -> renameGroup(id, null)
+                3 -> askGroupName("add group") { name ->
+                    // Right after this group's last tile.
+                    val members = membersOf(header).map { (it as TileHolder).tile.id }.toSet()
+                    val last = tiles.indexOfLast { it.id == id || it.id in members }
+                    tiles.add(last + 1, MetroTile.group(store.nextId(tiles), name))
+                    store.save(tiles)
+                    reload(animate = true)
+                }
+                4 -> confirmRemoveGroup(header)
+            }
+            true
+        }
+    }
+
+    private fun renameGroup(id: Long, name: String?) {
+        val i = tiles.indexOfFirst { it.id == id }
+        if (i < 0) return
+        tiles[i] = tiles[i].copy(title = name?.trim()?.takeIf { it.isNotEmpty() })
+        store.save(tiles)
+        reload(animate = true)
+    }
+
+    /** Removes a group you made with all its tiles (after asking). */
+    private fun confirmRemoveGroup(header: GroupHeaderView) {
+        val members = membersOf(header).map { (it as TileHolder).tile }
+        val what = header.name?.let { "\"${it.lowercase()}\"" } ?: "this group"
+        val text = TextView(launcher).apply {
+            typeface = app.lawnchair.metro.theme.PaneFonts.regular
+            setTextColor(0xCCFFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            this.text = if (members.isEmpty()) {
+                "Remove $what from Start?"
+            } else {
+                "Remove $what and its ${members.size} tile${if (members.size == 1) "" else "s"} from Start? The apps stay installed."
+            }
+        }
+        PaneDialog.custom(
+            launcher, "remove group", text,
+            buttons = listOf("cancel" to {}, "remove" to {
+                val ids = members.map { it.id }.toSet() + header.tile.id
+                members.forEach { t ->
+                    if (t.widgetId != 0) MetroWidgets.delete(launcher, t.widgetId)
+                    if (t.isApp) MetroUsage.recordUnpinned(launcher, t.component.packageName)
+                }
+                tiles.removeAll { it.id in ids }
+                store.save(tiles)
+                reload(animate = true)
+            }),
+        )
+    }
 
     // ---- Drag to rearrange --------------------------------------------------------------
 
@@ -1208,6 +1340,10 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         var rawY = downRawY
         var lastTarget: View? = null
         val holder: TileHolder get() = view as TileHolder
+        /** A group being dragged: its tiles, which come along. */
+        var members: List<View> = emptyList()
+        /** A new group made by dragging a tile below the last one (removed again if it moves back up). */
+        var newHeader: View? = null
     }
 
     private var drag: Drag? = null
@@ -1229,6 +1365,11 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         view.parent?.requestDisallowInterceptTouchEvent(true)
         grid.draggedView = view
         h.lifted = true
+        if (view is GroupHeaderView) {
+            // The group's tiles come along: dimmed while it moves.
+            d.members = membersOf(view)
+            d.members.forEach { it.animate().alpha(0.45f).setDuration(140).start() }
+        }
         view.translationZ = dp(8f)
         view.animate().scaleX(1.06f).scaleY(1.06f).alpha(0.92f).setDuration(140)
             .setUpdateListener { grid.invalidate() }.start()
@@ -1270,28 +1411,58 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
 
     /** Moves the dragged tile in the order to where the finger is; the rest reflow around it. */
     private fun reorderUnderFinger(d: Drag) {
+        if (d.view is GroupHeaderView) {
+            reorderGroupUnderFinger(d)
+            return
+        }
         val (gx, gy) = fingerInGrid(d)
-        val others = grid.tiles
+        var others = grid.tiles
         val target = others.firstOrNull { t ->
-            if (t === d.view) return@firstOrNull false
+            if (t === d.view || t === d.newHeader) return@firstOrNull false
             // Only the inner part of a tile counts, so tiles don't swap back and forth on edges.
             val ix = t.width * 0.18f
-            val iy = t.height * 0.18f
+            val iy = if (t is GroupHeaderView) 0f else t.height * 0.18f
             gx > t.left + ix && gx < t.right - ix && gy > t.top + iy && gy < t.bottom - iy
         }
-        val lastBottom = others.filter { it !== d.view }.maxOfOrNull { it.bottom } ?: 0
-        val newOrder: List<View>? = when {
-            target != null && target !== d.lastTarget -> {
-                val list = others.toMutableList()
-                list.remove(d.view)
-                val at = list.indexOf(target).let { if (others.indexOf(d.view) < others.indexOf(target)) it + 1 else it }
-                list.add(at.coerceIn(0, list.size), d.view)
-                list
+        val rest = others.filter { it !== d.view && it !== d.newHeader }
+        val lastBottom = rest.maxOfOrNull { it.bottom } ?: 0
+        // Well below the last group: the tile starts a new group of its own there.
+        val wantNew = target == null && gy > lastBottom + grid.rowPitch * 0.9f
+        var newOrder: List<View>? = null
+        if (wantNew && d.newHeader == null) {
+            val header = createTileView(MetroTile.group(store.nextId(tiles), null))
+            grid.addView(header, grid.childCount - if (grid.footer != null) 1 else 0)
+            d.newHeader = header
+            newOrder = rest + header + d.view
+        } else if (!wantNew && d.newHeader != null && (target != null || gy < lastBottom + grid.rowPitch * 0.6f)) {
+            // Moved back up: no new group after all.
+            val header = d.newHeader!!
+            d.newHeader = null
+            grid.removeView(header)
+            others = others.filter { it !== header }
+            if (target == null) newOrder = rest + d.view
+        }
+        if (newOrder == null && d.newHeader == null) {
+            newOrder = when {
+                target is GroupHeaderView && target !== d.lastTarget -> {
+                    // Onto a group's header (or an empty group's space): first in that group.
+                    val list = others.toMutableList()
+                    list.remove(d.view)
+                    list.add(list.indexOf(target) + 1, d.view)
+                    list
+                }
+                target != null && target !== d.lastTarget -> {
+                    val list = others.toMutableList()
+                    list.remove(d.view)
+                    val at = list.indexOf(target).let { if (others.indexOf(d.view) < others.indexOf(target)) it + 1 else it }
+                    list.add(at.coerceIn(0, list.size), d.view)
+                    list
+                }
+                target == null && gy > lastBottom && others.last() !== d.view -> {
+                    others.filter { it !== d.view } + d.view
+                }
+                else -> null
             }
-            target == null && gy > lastBottom && others.last() !== d.view -> {
-                others.filter { it !== d.view } + d.view
-            }
-            else -> null
         }
         d.lastTarget = target
         if (newOrder != null && newOrder != others) {
@@ -1300,6 +1471,40 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             grid.animateReflow()
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             // The dragged tile's slot moved; keep it under the finger after the relayout.
+            grid.post { if (drag === d) followFinger(d) }
+        }
+    }
+
+    /**
+     * Moves a dragged group (its header and tiles) to where the finger is, between the other
+     * groups. Tiles you haven't put in a group, at the top of Start, stay at the top.
+     */
+    private fun reorderGroupUnderFinger(d: Drag) {
+        val (_, gy) = fingerInGrid(d)
+        val all = grid.tiles
+        val blocks = ArrayList<List<View>>()
+        var cur = ArrayList<View>()
+        for (v in all) {
+            if (v is GroupHeaderView) {
+                if (cur.isNotEmpty()) blocks += cur
+                cur = arrayListOf(v)
+            } else {
+                cur += v
+            }
+        }
+        if (cur.isNotEmpty()) blocks += cur
+        val mine = blocks.firstOrNull { it.firstOrNull() === d.view } ?: return
+        val others = blocks.filter { it !== mine }
+        fun mid(b: List<View>) = (b.minOf { it.top } + b.maxOf { it.bottom }) / 2f
+        var at = others.indexOfFirst { mid(it) > gy }.let { if (it < 0) others.size else it }
+        // Ungrouped tiles at the top would otherwise join the moved group.
+        if (others.firstOrNull()?.firstOrNull() !is GroupHeaderView) at = at.coerceAtLeast(minOf(1, others.size))
+        val newOrder = (others.take(at) + listOf(mine) + others.drop(at)).flatten()
+        if (newOrder != all) {
+            grid.setOrder(newOrder)
+            tiles = newOrder.map { (it as TileHolder).tile }.toMutableList()
+            grid.animateReflow()
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             grid.post { if (drag === d) followFinger(d) }
         }
     }
@@ -1332,6 +1537,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
     private fun endDrag(d: Drag, showMenu: Boolean) {
         drag = null
         val v = d.view
+        d.members.forEach { it.animate().alpha(1f).setDuration(200).start() }
         d.holder.dragHandler = null
         grid.draggedView = null
         v.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(200)
@@ -1473,8 +1679,18 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         val columns = grid.columns
         val rows = grid.rowsInViewport(scroller.height)
         val ctx = launcher.applicationContext
+        // Groups you made stay as you made them: only the tiles above the first one are arranged
+        // (and apps already in one of your groups aren't added again).
+        val firstGroup = before.indexOfFirst { it.isGroup }
+        val main = if (firstGroup < 0) before else before.subList(0, firstGroup)
+        val yours = if (firstGroup < 0) emptyList() else before.subList(firstGroup, before.size)
+        val inYours = yours.filter { !it.isGroup }.map { it.key }.toSet()
         java.util.concurrent.Executors.newSingleThreadExecutor().execute {
-            val result = runCatching { AutoLayout.compute(ctx, before, columns, rows) }.getOrNull()
+            val result = runCatching {
+                AutoLayout.compute(ctx, main, columns, rows).let { r ->
+                    AutoLayout.Result(r.tiles.filter { it.key !in inYours } + yours, r.added, r.removed)
+                }
+            }.getOrNull()
             post {
                 if (result == null) {
                     Toast.makeText(launcher, "Couldn't arrange Start", Toast.LENGTH_SHORT).show()
@@ -1642,6 +1858,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         private const val MENU_WIDGET_NAME = 116
         private const val MENU_SHOW_APP_TILE = 111
         private const val MENU_CHANGE_WIDGET = 112
+        private const val MENU_NEW_GROUP = 117
         private const val COLOR_ITEM_WIDGET_OWN = 99
         private const val GROUP_LIVE = 3
         private const val REQUEST_INFO_PERMISSIONS = 7400

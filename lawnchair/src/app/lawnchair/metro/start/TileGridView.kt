@@ -24,6 +24,9 @@ import app.lawnchair.metro.data.TileSize
  * uneven intervals further down. Because they follow the tiles, they re-settle on their own
  * after tiles are moved.
  *
+ * Groups you made ([GroupHeaderView]) start on a fresh row below everything before them, under
+ * their header; the automatic gaps still break up the tiles inside each group.
+ *
  * An optional [footer] (the app-list arrow) sits below the last tile, so it only comes into
  * view at the end of the list, as on Windows Phone.
  */
@@ -132,13 +135,24 @@ class TileGridView(context: Context) : ViewGroup(context) {
     /** Rows before which a group gap sits. */
     private var gapRows = IntArray(0)
 
+    /** Groups you made: the row each starts at, and the height of its header above that row. */
+    private var headerRows = IntArray(0)
+    private var headerBands = IntArray(0)
+
+    /** Extra space above [row] from the headers of groups starting at or before it. */
+    private fun headerSpace(row: Int): Int {
+        var s = 0
+        for (k in headerRows.indices) if (headerRows[k] <= row) s += headerBands[k]
+        return s
+    }
+
     /** Rows of small tiles that fit in [viewportHeight] below the top inset (top space and one gap allowed). */
     fun rowsInViewport(viewportHeight: Int): Int =
         ((viewportHeight - topPadding - bottomInset - topSpace - groupGap + gutter) / rowPitch.coerceAtLeast(1)).coerceAtLeast(2)
 
     /** Top of cell row [row], counting the group gaps above it. */
     private fun rowTop(row: Int): Int =
-        topPadding + topSpace + row * (cellSize + gutter) + groupGap * gapRows.count { it <= row }
+        topPadding + topSpace + row * (cellSize + gutter) + groupGap * gapRows.count { it <= row } + headerSpace(row)
 
     /** Picks group-gap rows from where the tiles sit (see the class comment). */
     private fun computeGaps(tileViews: List<View>, usedRows: Int) {
@@ -149,10 +163,12 @@ class TileGridView(context: Context) : ViewGroup(context) {
         }
         val crossing = BooleanArray(usedRows + 1)
         tileViews.forEachIndexed { i, v ->
+            if (v is GroupHeaderView) return@forEachIndexed
             val top = positions[i * 2 + 1]
             for (r in top + 1 until top + v.holder().tile.size.rowSpan) if (r <= usedRows) crossing[r] = true
         }
-        fun clean(r: Int) = r in 2 until usedRows && !crossing[r]
+        // No automatic gap where a group you made starts: its header already separates it.
+        fun clean(r: Int) = r in 2 until usedRows && !crossing[r] && headerRows.none { it == r }
         val out = ArrayList<Int>()
         val screenRows = rowsInViewport(viewport)
         val screenBlocks = maxOf(2, screenRows / 2)
@@ -179,6 +195,12 @@ class TileGridView(context: Context) : ViewGroup(context) {
         val tileViews = tiles
         val rows = pack(tileViews)
         for (child in tileViews) {
+            if (child is GroupHeaderView) {
+                child.emptyHeight = cellSize
+                val h = child.bandHeight + if (child.empty) cellSize else 0
+                child.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+                continue
+            }
             val size = child.holder().tile.size
             val span = size.span.coerceAtMost(columns)
             val w = span * cellSize + (span - 1) * gutter
@@ -190,7 +212,7 @@ class TileGridView(context: Context) : ViewGroup(context) {
             MeasureSpec.makeMeasureSpec(footerSize, MeasureSpec.EXACTLY),
         )
         computeGaps(tileViews, rows)
-        val contentHeight = if (rows == 0) 0 else rows * cellSize + (rows - 1) * gutter + groupGap * gapRows.size
+        val contentHeight = (if (rows == 0) 0 else rows * cellSize + (rows - 1) * gutter + groupGap * gapRows.size) + headerBands.sum()
         // Start opens with the same pause that separates its groups.
         contentBottom = topPadding + topSpace + contentHeight
         val footerSpace = if (footer != null) footerMargin * 2 + footerSize else dp(24f).toInt()
@@ -205,6 +227,12 @@ class TileGridView(context: Context) : ViewGroup(context) {
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         tiles.forEachIndexed { i, child ->
+            if (child is GroupHeaderView) {
+                // The header sits in the space just above its group's first row.
+                val top = rowTop(positions[i * 2 + 1]) - child.bandHeight
+                child.layout(0, top, child.measuredWidth, top + child.measuredHeight)
+                return@forEachIndexed
+            }
             val left = positions[i * 2] * (cellSize + gutter)
             val top = rowTop(positions[i * 2 + 1])
             child.layout(left, top, left + child.measuredWidth, top + child.measuredHeight)
@@ -248,7 +276,7 @@ class TileGridView(context: Context) : ViewGroup(context) {
     private val staticMovers = HashSet<View>()
     private val movers = HashSet<View>()
 
-    private fun isMoving(c: View) = c.holder().lifted || !c.matrix.isIdentity
+    private fun isMoving(c: View) = c !is GroupHeaderView && (c.holder().lifted || !c.matrix.isIdentity)
 
     override fun onDraw(canvas: Canvas) {
         if (!windowMode) return
@@ -265,7 +293,8 @@ class TileGridView(context: Context) : ViewGroup(context) {
             staticW = width
             staticH = height
             for (c in all) {
-                if (c.visibility != View.VISIBLE || c in movers) continue
+                // Group headers sit on the black, not windows onto the background.
+                if (c.visibility != View.VISIBLE || c in movers || c is GroupHeaderView) continue
                 staticHoles.addRect(c.left.toFloat(), c.top.toFloat(), c.right.toFloat(), c.bottom.toFloat(), Path.Direction.CW)
             }
             staticMovers.clear()
@@ -302,11 +331,26 @@ class TileGridView(context: Context) : ViewGroup(context) {
     private fun pack(tileViews: List<View>): Int {
         positions = IntArray(tileViews.size * 2)
         val packer = app.lawnchair.metro.data.TilePacker(columns)
+        val hRows = ArrayList<Int>()
+        val hBands = ArrayList<Int>()
         tileViews.forEachIndexed { i, view ->
+            if (view is GroupHeaderView) {
+                val start = packer.startGroup()
+                positions[i * 2] = 0
+                positions[i * 2 + 1] = start
+                // Nothing in it yet: a row is kept free, where tiles can be dropped.
+                view.empty = tileViews.getOrNull(i + 1).let { it == null || it is GroupHeaderView }
+                if (view.empty) packer.reserve(1)
+                hRows += start
+                hBands += view.bandHeight
+                return@forEachIndexed
+            }
             val (col, row) = packer.place(view.holder().tile.size)
             positions[i * 2] = col
             positions[i * 2 + 1] = row
         }
+        headerRows = hRows.toIntArray()
+        headerBands = hBands.toIntArray()
         return packer.usedRows
     }
 

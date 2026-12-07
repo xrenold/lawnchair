@@ -140,22 +140,6 @@ class TileGridView(context: Context) : ViewGroup(context) {
 
     /** Groups you made: the row each starts at, and the height of its header above that row. */
     private var headerRows = IntArray(0)
-    /** Which of [headerRows] are automatic marks (automatic tiles carry on there) rather than your groups. */
-    private var headerAuto = BooleanArray(0)
-
-    /** Whether [row] is among Start's own tiles (not in a group you made). */
-    private fun isAutoRow(row: Int): Boolean {
-        var k = -1
-        for (j in headerRows.indices) if (headerRows[j] <= row) k = j
-        return k < 0 || headerAuto[k]
-    }
-
-    /** Rows from [row] back to where its stretch of automatic tiles starts, and on to where it ends. */
-    private fun autoRoom(row: Int, usedRows: Int): Pair<Int, Int> {
-        val start = headerRows.filter { it <= row }.maxOrNull() ?: 0
-        val end = headerRows.filter { it > row }.minOrNull() ?: usedRows
-        return (row - start) to (end - row)
-    }
     private var headerBands = IntArray(0)
 
     /** Extra space above [row] from the headers of groups starting at or before it. */
@@ -186,13 +170,10 @@ class TileGridView(context: Context) : ViewGroup(context) {
             val top = positions[i * 2 + 1]
             for (r in top + 1 until top + v.holder().tile.size.rowSpan) if (r <= usedRows) crossing[r] = true
         }
-        // Automatic gaps only among Start's own tiles (a group you made stays together), and not
-        // right next to one of your groups, which is already set apart.
-        fun clean(r: Int): Boolean {
-            if (r !in 2 until usedRows || crossing[r] || !isAutoRow(r)) return false
-            val (before, after) = autoRoom(r, usedRows)
-            return before >= 2 && after >= 2
-        }
+        // Only for tiles not in any group yet (an older layout, until Start turns its gaps into
+        // groups): groups keep their own spacing.
+        val firstHeader = headerRows.minOrNull() ?: Int.MAX_VALUE
+        fun clean(r: Int) = r in 2 until usedRows && r < firstHeader - 1 && !crossing[r]
         val out = ArrayList<Int>()
         val screenRows = rowsInViewport(viewport)
         val screenBlocks = maxOf(2, screenRows / 2)
@@ -357,19 +338,18 @@ class TileGridView(context: Context) : ViewGroup(context) {
         val packer = app.lawnchair.metro.data.TilePacker(columns)
         val hRows = ArrayList<Int>()
         val hBands = ArrayList<Int>()
-        val hAuto = ArrayList<Boolean>()
         tileViews.forEachIndexed { i, view ->
             if (view is GroupHeaderView) {
                 val start = packer.startGroup()
                 positions[i * 2] = 0
                 positions[i * 2 + 1] = start
                 view.autoBand = groupGap
+                view.first = i == 0
                 // Nothing in it yet: a row is kept free, where tiles can be dropped.
                 view.empty = !view.isAuto && tileViews.getOrNull(i + 1).let { it == null || it is GroupHeaderView }
                 if (view.empty) packer.reserve(1)
                 hRows += start
                 hBands += view.bandHeight
-                hAuto += view.isAuto
                 return@forEachIndexed
             }
             val (col, row) = packer.place(view.holder().tile.size)
@@ -378,7 +358,6 @@ class TileGridView(context: Context) : ViewGroup(context) {
         }
         headerRows = hRows.toIntArray()
         headerBands = hBands.toIntArray()
-        headerAuto = hAuto.toBooleanArray()
         return packer.usedRows
     }
 

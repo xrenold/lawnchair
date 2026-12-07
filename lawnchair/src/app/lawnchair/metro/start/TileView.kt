@@ -632,14 +632,13 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
      * under them (see [Glow]), so white reads on a busy photo without a visible box.
      */
     private fun applyShadows(onPhoto: Boolean) {
-        val strong = Glow.strong(context)
-        Glow.apply(context, iconPaint, Glow.Kind.ICON, onPhoto, strong)
-        Glow.apply(context, labelPaint, Glow.Kind.TEXT, onPhoto, strong)
-        Glow.apply(context, countPaint, Glow.Kind.TEXT, onPhoto, strong)
-        Glow.apply(context, headPaint, Glow.Kind.TEXT, onPhoto, strong)
-        Glow.apply(context, bodyPaint, Glow.Kind.TEXT, onPhoto, strong)
-        Glow.apply(context, controlPaint, Glow.Kind.ICON, onPhoto, strong)
-        infoPainter.setGlow(onPhoto, strong)
+        Glow.apply(context, iconPaint, Glow.Kind.ICON, onPhoto)
+        Glow.apply(context, labelPaint, Glow.Kind.TEXT, onPhoto)
+        Glow.apply(context, countPaint, Glow.Kind.TEXT, onPhoto)
+        Glow.apply(context, headPaint, Glow.Kind.TEXT, onPhoto)
+        Glow.apply(context, bodyPaint, Glow.Kind.TEXT, onPhoto)
+        Glow.apply(context, controlPaint, Glow.Kind.ICON, onPhoto)
+        infoPainter.setGlow(onPhoto)
     }
 
     /**

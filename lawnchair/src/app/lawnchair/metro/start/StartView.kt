@@ -27,6 +27,7 @@ import android.widget.TextView
 import app.lawnchair.metro.ui.PaneDialog
 import android.widget.Toast
 import app.lawnchair.LawnchairLauncher
+import app.lawnchair.metro.data.AutoGroups
 import app.lawnchair.metro.data.MetroTile
 import app.lawnchair.metro.data.MetroTileStore
 import app.lawnchair.metro.data.LayoutLock
@@ -299,6 +300,8 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
     /** Re-reads tiles from storage and rebuilds the grid. */
     fun reload() = reload(animate = false)
 
+    private var groupingPending = false
+
     /**
      * Rebuilds the grid. With [animate], tiles glide from where they were to their new places
      * and newly pinned tiles grow in (used after auto layout and undo).
@@ -311,6 +314,26 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             emptyMap()
         }
         tiles = normalizedGroups(store.load()).toMutableList()
+        if (tiles.isNotEmpty() && !tiles[0].isGroup) {
+            // Tiles in no group (an older layout): their automatic gaps become automatic groups,
+            // once Start knows how many rows fit on screen.
+            if (scroller.height > 0 && grid.width > 0) {
+                val n = tiles.indexOfFirst { it.isGroup }.let { if (it < 0) tiles.size else it }
+                val grouped = AutoGroups.grouped(tiles.subList(0, n), grid.columns, grid.rowsInViewport(scroller.height), store.nextId(tiles))
+                tiles = (grouped + tiles.subList(n, tiles.size)).toMutableList()
+                store.save(tiles)
+            } else if (!groupingPending) {
+                groupingPending = true
+                scroller.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                    override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, l0: Int, t0: Int, r0: Int, b0: Int) {
+                        if (v.height <= 0 || grid.width <= 0) return
+                        v.removeOnLayoutChangeListener(this)
+                        groupingPending = false
+                        v.post { reload(animate = false) }
+                    }
+                })
+            }
+        }
         // Remove tiles only; the grid also holds the app-list arrow.
         grid.tiles.forEach(grid::removeView)
         val views = tiles.map { createTileView(it) }
@@ -895,7 +918,6 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
     }
 
     private fun createTileView(tile: MetroTile): View {
-        if (tile.isAutoMark) return GroupHeaderView(launcher, tile)
         if (tile.isGroup) {
             return GroupHeaderView(launcher, tile).apply {
                 // Tap for the group's menu; hold to drag the whole group.
@@ -1239,23 +1261,11 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
 
     // ---- Groups you make ------------------------------------------------------------------
 
-    /**
-     * Tidies the automatic marks (where your group ends and Start's own tiles carry on): one is
-     * kept only right after a group you made, with Start's own tiles following it.
-     */
-    private fun normalizedGroups(list: List<MetroTile>): List<MetroTile> {
-        val out = ArrayList<MetroTile>(list.size)
-        var inUser = false
-        for (t in list) when {
-            t.isAutoMark -> if (inUser) { out += t; inUser = false }
-            t.isGroup -> { out += t; inUser = true }
-            else -> out += t
-        }
-        // A mark with nothing of Start's own after it (the end, or straight into another group).
-        return out.filterIndexed { i, t -> !t.isAutoMark || out.getOrNull(i + 1).let { it != null && !it.isGroup } }
-    }
+    /** Drops automatic groups left with no tiles (a group you made stays, even empty). */
+    private fun normalizedGroups(list: List<MetroTile>): List<MetroTile> =
+        list.filterIndexed { i, t -> !t.isAutoGroup || list.getOrNull(i + 1).let { it != null && !it.isGroup } }
 
-    /** Saves [tiles] after tidying the automatic marks; true if that changed them (reload Start). */
+    /** Saves [tiles] after dropping empty automatic groups; true if that changed them (reload Start). */
     private fun saveTidy(): Boolean {
         val tidy = normalizedGroups(tiles)
         val changed = tidy.size != tiles.size
@@ -1334,7 +1344,13 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
     private fun renameGroup(id: Long, name: String?) {
         val i = tiles.indexOfFirst { it.id == id }
         if (i < 0) return
-        tiles[i] = tiles[i].copy(title = name?.trim()?.takeIf { it.isNotEmpty() })
+        // Named, an automatic group becomes one of yours (auto layout then leaves it alone).
+        tiles[i] = if (tiles[i].isAutoGroup) {
+            if (name.isNullOrBlank()) return
+            MetroTile.group(tiles[i].id, name)
+        } else {
+            tiles[i].copy(title = name?.trim()?.takeIf { it.isNotEmpty() })
+        }
         store.save(tiles)
         reload(animate = true)
     }
@@ -1522,26 +1538,10 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         val all = grid.tiles
         val mine = listOf(d.view) + membersOf(d.view)
         val rest = all.filter { it !in mine }
-        val gaps = grid.automaticGapRows
-        fun isAutoAt(i: Int): Boolean {
-            for (j in i - 1 downTo 0) (rest[j] as? GroupHeaderView)?.let { return it.isAuto }
-            return true
-        }
-        // Where the group can go: the top, before or after another group, or between two of
-        // Start's own groups (where an automatic gap is).
-        fun allowed(i: Int): Boolean {
-            val prev = rest.getOrNull(i - 1)
-            val next = rest.getOrNull(i)
-            return when {
-                next == null || prev == null -> true
-                next is GroupHeaderView -> true
-                prev is GroupHeaderView -> false
-                !isAutoAt(i) -> false
-                else -> gaps.any { g -> grid.cellRowOf(prev) < g && grid.cellRowOf(next) >= g }
-            }
-        }
+        // Between groups only (every tile is in a group): the groups themselves don't change.
+        fun allowed(i: Int) = i == rest.size || rest[i] is GroupHeaderView
         fun slotY(i: Int): Float = rest.getOrNull(i)?.top?.toFloat() ?: (rest.maxOfOrNull { it.bottom } ?: 0).toFloat()
-        val current = all.indexOf(d.view) // rest elements before it
+        val current = all.indexOf(d.view)
         var best = current
         var bestDist = kotlin.math.abs(d.view.top - gy) - grid.rowPitch * 0.3f
         for (i in 0..rest.size) {
@@ -1553,20 +1553,7 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             }
         }
         if (best == current) return
-        val list = rest.toMutableList()
-        val next = list.getOrNull(best)
-        val insert = ArrayList(mine)
-        // Into the middle of Start's own tiles (or above them): they carry on after the group.
-        if (next != null && next !is GroupHeaderView) {
-            val mark = createTileView(MetroTile.autoMark(store.nextId(tiles)))
-            grid.addView(mark, grid.childCount - if (grid.footer != null) 1 else 0)
-            insert += mark
-        }
-        list.addAll(best, insert)
-        // Marks left with nothing to do (where the group was) go.
-        val tidy = normalizedGroups(list.map { (it as TileHolder).tile }).map { it.id }.toSet()
-        val newOrder = list.filter { v -> (v as TileHolder).tile.id in tidy || v === d.view }
-        list.filter { it !in newOrder }.forEach { grid.removeView(it) }
+        val newOrder = rest.toMutableList().apply { addAll(best, mine) }
         if (newOrder != all) {
             grid.setOrder(newOrder)
             tiles = newOrder.map { (it as TileHolder).tile }.toMutableList()
@@ -1746,16 +1733,16 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         val columns = grid.columns
         val rows = grid.rowsInViewport(scroller.height)
         val ctx = launcher.applicationContext
-        // Groups you made stay as you made them; Start's own tiles around them are arranged, and
-        // each of your groups goes back after the tile it followed (apps already in one of your
-        // groups aren't added again).
+        // Groups you made stay as you made them. Start's own tiles (its automatic groups) are
+        // arranged and grouped again where the gaps fall; each of your groups goes back after
+        // the automatic group it followed (apps already in one of yours aren't added again).
         class Block(val anchor: String?, val autoBefore: Int, val tiles: MutableList<MetroTile>)
         val main = ArrayList<MetroTile>()
         val blocks = ArrayList<Block>()
         run {
             var inUser = false
             for (t in before) when {
-                t.isAutoMark -> inUser = false
+                t.isAutoGroup -> inUser = false
                 t.isGroup -> {
                     inUser = true
                     blocks += Block(main.lastOrNull()?.key, main.size, mutableListOf(t))
@@ -1770,23 +1757,24 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             val result = runCatching {
                 AutoLayout.compute(ctx, main, columns, rows).let { r ->
                     val arranged = r.tiles.filter { it.key !in inYours }
-                    // Where each of your groups goes back: after the tile it followed, or, if that
-                    // tile is gone, as far down as it was.
-                    val at = blocks.map { b ->
+                    val groups = AutoGroups.split(arranged, columns, rows)
+                    // Which automatic group each of yours follows (-1: above them all).
+                    fun groupOf(key: String) = groups.indexOfFirst { g -> g.any { it.key == key } }
+                    val after = blocks.map { b ->
                         when {
-                            b.anchor == null -> 0
-                            else -> arranged.indexOfFirst { it.key == b.anchor }.let { k ->
-                                if (k >= 0) k + 1 else Math.round(b.autoBefore.toFloat() / main.size.coerceAtLeast(1) * arranged.size)
-                            }
-                        }
+                            b.anchor == null -> -1
+                            groupOf(b.anchor) >= 0 -> groupOf(b.anchor)
+                            else -> Math.round(b.autoBefore.toFloat() / main.size.coerceAtLeast(1) * groups.size) - 1
+                        }.coerceIn(-1, groups.size - 1)
                     }
                     val out = ArrayList<MetroTile>()
                     var id = idBase
-                    for (i in 0..arranged.size) {
-                        val here = blocks.indices.filter { at[it] == i }
-                        here.forEach { out += blocks[it].tiles }
-                        if (here.isNotEmpty() && i < arranged.size) out += MetroTile.autoMark(id++)
-                        if (i < arranged.size) out += arranged[i]
+                    for (g in -1 until groups.size) {
+                        if (g >= 0) {
+                            out += MetroTile.autoGroup(id++)
+                            out += groups[g]
+                        }
+                        blocks.indices.filter { after[it] == g }.forEach { out += blocks[it].tiles }
                     }
                     AutoLayout.Result(normalizedGroups(out), r.added, r.removed)
                 }

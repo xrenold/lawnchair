@@ -39,11 +39,14 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
 
     val name: String? get() = if (isAuto) null else tile.title
 
-    /** The invisible mark where a group you made ends and automatic tiles carry on. */
-    val isAuto: Boolean get() = tile.isAutoMark
+    /** One of Start's automatic groups: its header is just the gap above it. */
+    val isAuto: Boolean get() = tile.isAutoGroup
 
-    /** Space an automatic mark leaves (set by the grid: the same as an automatic gap). */
+    /** The gap an automatic group's header leaves (set by the grid). */
     var autoBand = 0
+
+    /** The first thing on Start: an automatic group's header there takes no space. */
+    var first = false
 
     /** No tiles yet: the header also shows a drop space of [emptyHeight] below it. */
     var empty = false
@@ -56,7 +59,7 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
 
     /** Height of the header itself (above any drop space). */
     val bandHeight: Int get() = when {
-        isAuto -> autoBand
+        isAuto -> if (first) 0 else autoBand
         name != null -> dp(56f)
         else -> dp(30f)
     }
@@ -81,9 +84,8 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
     }
 
     init {
-        isClickable = !isAuto
-        isLongClickable = !isAuto
-        if (isAuto) importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        isClickable = true
+        isLongClickable = true
         contentDescription = name?.let { "Group $it" } ?: "Group"
     }
 
@@ -100,19 +102,18 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         dragHandler?.let { return it(event) }
-        if (isAuto) return false // empty Start space, as far as touches go
         return super.onTouchEvent(event)
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (isAuto) return
+        if (isAuto && !empty) return // just the gap
         val band = bandHeight.toFloat()
         val text = name
         if (text != null) {
             namePaint.textSize = sp(26f)
             val shown = TextUtils.ellipsize(text.lowercase(), android.text.TextPaint(namePaint), width - dp(16f).toFloat(), TextUtils.TruncateAt.END)
             canvas.drawText(shown, 0, shown.length, dp(2f).toFloat(), band - dp(14f), namePaint)
-        } else {
+        } else if (!isAuto) {
             // Unnamed: a short line, enough to see the group starts here and to grab it.
             val y = band / 2f
             canvas.drawRect(dp(2f).toFloat(), y - dp(1f), dp(40f).toFloat(), y + dp(1f), linePaint)

@@ -30,9 +30,9 @@ class InfoPainter(private val context: Context) {
     private val bar = Paint(Paint.ANTI_ALIAS_FLAG)
 
     /** The soft glow under text over the wallpaper (see Glow); set by the tile before drawing. */
-    fun setGlow(on: Boolean, strong: Boolean) {
-        app.lawnchair.metro.theme.Glow.apply(context, big, app.lawnchair.metro.theme.Glow.Kind.BIG, on, strong)
-        app.lawnchair.metro.theme.Glow.apply(context, text, app.lawnchair.metro.theme.Glow.Kind.TEXT, on, strong)
+    fun setGlow(on: Boolean) {
+        app.lawnchair.metro.theme.Glow.apply(context, big, app.lawnchair.metro.theme.Glow.Kind.BIG, on)
+        app.lawnchair.metro.theme.Glow.apply(context, text, app.lawnchair.metro.theme.Glow.Kind.TEXT, on)
     }
 
     /** Event rectangles on wide/large calendar tiles, for tapping an event. */

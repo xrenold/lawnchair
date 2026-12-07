@@ -28,6 +28,7 @@ import app.lawnchair.metro.ui.PaneDialog
 import android.widget.Toast
 import app.lawnchair.LawnchairLauncher
 import app.lawnchair.metro.data.AutoGroups
+import app.lawnchair.metro.data.OldGaps
 import app.lawnchair.metro.data.MetroTile
 import app.lawnchair.metro.data.MetroTileStore
 import app.lawnchair.metro.data.LayoutLock
@@ -313,15 +314,23 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         } else {
             emptyMap()
         }
-        tiles = normalizedGroups(store.load()).toMutableList()
-        if (tiles.isNotEmpty() && !tiles[0].isGroup) {
-            // Tiles in no group (an older layout): their automatic gaps become automatic groups,
-            // once Start knows how many rows fit on screen.
+        val startPrefs = launcher.getSharedPreferences("pane_start", android.content.Context.MODE_PRIVATE)
+        val migrated = startPrefs.getBoolean("auto_groups", false)
+        tiles = store.load().let { if (migrated) normalizedGroups(it) else it }.toMutableList()
+        if (!migrated || (tiles.isNotEmpty() && !tiles[0].isGroup)) {
+            // An older layout: its automatic gaps (exactly where they were) become automatic
+            // groups, once Start knows how many rows fit on screen. Tiles in no group later
+            // (shouldn't happen) are grouped the same way.
             if (scroller.height > 0 && grid.width > 0) {
-                val n = tiles.indexOfFirst { it.isGroup }.let { if (it < 0) tiles.size else it }
-                val grouped = AutoGroups.grouped(tiles.subList(0, n), grid.columns, grid.rowsInViewport(scroller.height), store.nextId(tiles))
-                tiles = (grouped + tiles.subList(n, tiles.size)).toMutableList()
+                val rows = grid.rowsInViewport(scroller.height)
+                tiles = if (!migrated) {
+                    OldGaps.convert(tiles, grid.columns, rows, store.nextId(tiles))
+                } else {
+                    val n = tiles.indexOfFirst { it.isGroup }.let { if (it < 0) tiles.size else it }
+                    AutoGroups.grouped(tiles.subList(0, n), grid.columns, rows, store.nextId(tiles)) + tiles.subList(n, tiles.size)
+                }.let(::normalizedGroups).toMutableList()
                 store.save(tiles)
+                startPrefs.edit().putBoolean("auto_groups", true).apply()
             } else if (!groupingPending) {
                 groupingPending = true
                 scroller.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {

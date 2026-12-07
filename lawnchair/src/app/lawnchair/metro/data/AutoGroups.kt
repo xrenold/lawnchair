@@ -60,3 +60,83 @@ object AutoGroups {
         return split(tiles, columns, screenRows).flatMap { listOf(MetroTile.autoGroup(id++)) + it }
     }
 }
+
+/**
+ * One-time move from the old layout (automatic gaps drawn between tiles, with your groups and
+ * the marks where Start's own tiles carried on after them) to automatic groups: the gaps are
+ * worked out exactly as the old Start did, and each becomes an automatic group's header.
+ */
+object OldGaps {
+
+    fun convert(list: List<MetroTile>, columns: Int, screenRows: Int, firstId: Long): List<MetroTile> {
+        val packer = TilePacker(columns)
+        val rowOf = IntArray(list.size)
+        val headerRows = ArrayList<Int>()
+        val headerAuto = ArrayList<Boolean>()
+        list.forEachIndexed { i, t ->
+            if (t.isGroup) {
+                val start = packer.startGroup()
+                rowOf[i] = start
+                if (!t.isAutoGroup && list.getOrNull(i + 1).let { it == null || it.isGroup }) packer.reserve(1)
+                headerRows += start
+                headerAuto += t.isAutoGroup
+            } else {
+                rowOf[i] = packer.place(t.size).second
+            }
+        }
+        val usedRows = packer.usedRows
+        fun autoAt(row: Int): Boolean {
+            var k = -1
+            for (j in headerRows.indices) if (headerRows[j] <= row) k = j
+            return k < 0 || headerAuto[k]
+        }
+        val gaps = ArrayList<Int>()
+        if (usedRows >= 4 && screenRows > 0) {
+            val crossing = BooleanArray(usedRows + 1)
+            list.forEachIndexed { i, t ->
+                if (!t.isGroup) for (r in rowOf[i] + 1 until rowOf[i] + t.size.rowSpan) if (r <= usedRows) crossing[r] = true
+            }
+            fun clean(r: Int): Boolean {
+                if (r !in 2 until usedRows || crossing[r] || !autoAt(r)) return false
+                val start = headerRows.filter { it <= r }.maxOrNull() ?: 0
+                val end = headerRows.filter { it > r }.minOrNull() ?: usedRows
+                return r - start >= 2 && end - r >= 2
+            }
+            val screenBlocks = maxOf(2, screenRows / 2)
+            val thumbBlocks = maxOf(1, Math.round(screenBlocks * 0.4f))
+            val split = (screenBlocks - thumbBlocks) * 2
+            intArrayOf(0, 1, -1, 2, -2).map { split + it }.firstOrNull(::clean)?.let { gaps += it }
+            val intervals = intArrayOf(2, 3, 2, 1, 3)
+            var next = screenBlocks * 2
+            var k = 0
+            while (next < usedRows) {
+                val r = (next until usedRows).firstOrNull { clean(it) && gaps.none { g -> kotlin.math.abs(g - it) < 2 } } ?: break
+                gaps += r
+                next = r + intervals[k++ % intervals.size] * 2
+            }
+        }
+        gaps.sort()
+        // Each gap: an automatic group starts at the first of Start's own tiles at or below it.
+        val startsAt = HashSet<Int>()
+        var g = 0
+        var inUser = false
+        list.forEachIndexed { i, t ->
+            if (t.isGroup) {
+                inUser = !t.isAutoGroup
+                return@forEachIndexed
+            }
+            while (g < gaps.size && gaps[g] <= rowOf[i]) {
+                if (!inUser) startsAt += i
+                g++
+            }
+        }
+        var id = firstId
+        val out = ArrayList<MetroTile>()
+        if (list.isNotEmpty() && !list[0].isGroup) out += MetroTile.autoGroup(id++)
+        list.forEachIndexed { i, t ->
+            if (i in startsAt && out.lastOrNull()?.isGroup != true) out += MetroTile.autoGroup(id++)
+            out += t
+        }
+        return out
+    }
+}

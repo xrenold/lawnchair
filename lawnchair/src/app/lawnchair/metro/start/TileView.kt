@@ -41,6 +41,7 @@ import app.lawnchair.metro.data.TileSize
 import app.lawnchair.metro.info.CalEvent
 import app.lawnchair.metro.info.InfoKind
 import app.lawnchair.metro.info.InfoPainter
+import app.lawnchair.metro.theme.Glow
 import app.lawnchair.metro.info.InfoTiles
 import app.lawnchair.metro.info.PhotoSlideshow
 import app.lawnchair.metro.live.LiveInfo
@@ -627,21 +628,18 @@ class TileView(context: Context, override var tile: MetroTile) : android.widget.
     }
 
     /**
-     * Legibility is handled by dimming the background behind Start (see BackgroundDim). Only
-     * "Auto + stronger" adds a barely-there shadow, for the brightest photos, and only where
-     * the wallpaper shows through the tile.
+     * Where the wallpaper shows through the tile, its text and icon get a soft dark glow just
+     * under them (see [Glow]), so white reads on a busy photo without a visible box.
      */
     private fun applyShadows(onPhoto: Boolean) {
-        if (!onPhoto || PreferenceManager.getInstance(context).metroLegibility.get() < 2) {
-            iconPaint.clearShadowLayer()
-            labelPaint.clearShadowLayer()
-            countPaint.clearShadowLayer()
-            return
-        }
-        val c = 0x40000000
-        iconPaint.setShadowLayer(dp(2f), 0f, dp(0.5f), c)
-        labelPaint.setShadowLayer(dp(1.5f), 0f, dp(0.5f), c)
-        countPaint.setShadowLayer(dp(1.5f), 0f, dp(0.5f), c)
+        val strong = Glow.strong(context)
+        Glow.apply(context, iconPaint, Glow.Kind.ICON, onPhoto, strong)
+        Glow.apply(context, labelPaint, Glow.Kind.TEXT, onPhoto, strong)
+        Glow.apply(context, countPaint, Glow.Kind.TEXT, onPhoto, strong)
+        Glow.apply(context, headPaint, Glow.Kind.TEXT, onPhoto, strong)
+        Glow.apply(context, bodyPaint, Glow.Kind.TEXT, onPhoto, strong)
+        Glow.apply(context, controlPaint, Glow.Kind.ICON, onPhoto, strong)
+        infoPainter.setGlow(onPhoto, strong)
     }
 
     /**

@@ -64,7 +64,7 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
     private val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = PaneFonts.light
         color = 0xF2FFFFFF.toInt()
-        setShadowLayer(dp(2f).toFloat(), 0f, 0f, 0x55000000)
+        app.lawnchair.metro.theme.Glow.apply(context, this, app.lawnchair.metro.theme.Glow.Kind.BIG, true)
     }
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99FFFFFF.toInt() }
     private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -75,6 +75,7 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
     }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = PaneFonts.regular
+        app.lawnchair.metro.theme.Glow.apply(context, this, app.lawnchair.metro.theme.Glow.Kind.TEXT, true)
         color = 0x99FFFFFF.toInt()
         textAlign = Paint.Align.CENTER
     }

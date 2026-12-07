@@ -1403,8 +1403,11 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
         val holder: TileHolder get() = view as TileHolder
         /** A group being dragged: its tiles, which come along. */
         var members: List<View> = emptyList()
-        /** A new group made by dragging a tile below the last one (removed again if it moves back up). */
+        /** A new group made by this drag (removed again if the tile moves on). */
         var newHeader: View? = null
+        var tempKey: String? = null
+        /** What the finger was last over, so nothing changes until it moves to something else. */
+        var lastKey: String? = null
     }
 
     private var drag: Drag? = null
@@ -1477,58 +1480,81 @@ class StartView(private val launcher: LawnchairLauncher) : FrameLayout(launcher)
             return
         }
         val (gx, gy) = fingerInGrid(d)
-        var others = grid.tiles
-        val target = others.firstOrNull { t ->
-            if (t === d.view || t === d.newHeader || (t as? GroupHeaderView)?.isAuto == true) return@firstOrNull false
-            // Only the inner part of a tile counts, so tiles don't swap back and forth on edges.
+        val v = d.view
+        // Over the tile's own spot: it's where it should be.
+        if (gx >= v.left && gx < v.right && gy >= v.top && gy < v.bottom) return
+        val temp = d.newHeader
+        // Within the new group this drag made (its gap and the tile): nothing changes.
+        if (temp != null && gy >= temp.top && gy < v.bottom) return
+        val rest = grid.tiles.filter { it !== v && it !== temp }
+        val headers = rest.filterIsInstance<GroupHeaderView>()
+        val lastBottom = rest.maxOfOrNull { it.bottom } ?: 0
+
+        // Over another tile (its inner part, so tiles don't swap back and forth on edges).
+        val target = rest.firstOrNull { t ->
+            if (t is GroupHeaderView) return@firstOrNull false
             val ix = t.width * 0.18f
-            val iy = if (t is GroupHeaderView) 0f else t.height * 0.18f
+            val iy = t.height * 0.18f
             gx > t.left + ix && gx < t.right - ix && gy > t.top + iy && gy < t.bottom - iy
         }
-        val rest = others.filter { it !== d.view && it !== d.newHeader }
-        val lastBottom = rest.maxOfOrNull { it.bottom } ?: 0
-        // Well below the last group: the tile starts a new group of its own there.
-        val wantNew = target == null && gy > lastBottom + grid.rowPitch * 1.6f
-        var newOrder: List<View>? = null
-        if (wantNew && d.newHeader == null) {
-            val header = createTileView(MetroTile.group(store.nextId(tiles), null))
-            grid.addView(header, grid.childCount - if (grid.footer != null) 1 else 0)
-            d.newHeader = header
-            newOrder = rest + header + d.view
-        } else if (!wantNew && d.newHeader != null && (target != null || gy < lastBottom + grid.rowPitch * 1.2f)) {
-            // Moved back up: no new group after all.
-            val header = d.newHeader!!
+        // Over a group's header: a name, or the gap above an automatic group.
+        val headerHit = if (target != null) null else headers.firstOrNull { h ->
+            h.bandHeight > 0 && gy >= h.top && gy < h.top + h.bandHeight
+        }
+        // Otherwise, inside a group's space (beside or below its tiles, up to the next group).
+        val areaOf = if (target != null || headerHit != null) null else headers.withIndex().firstOrNull { (k, h) ->
+            val end = headers.getOrNull(k + 1)?.top ?: (lastBottom + grid.rowPitch * 1.2f).toInt()
+            gy >= h.top && gy < end
+        }?.value
+        val belowAll = target == null && headerHit == null && areaOf == null && gy > lastBottom + grid.rowPitch * 1.2f
+
+        val key = when {
+            target != null -> "tile:${(target as TileHolder).tile.id}"
+            headerHit != null -> "head:${headerHit.tile.id}"
+            areaOf != null -> "area:${areaOf.tile.id}"
+            belowAll -> "end"
+            else -> return
+        }
+        if (key == d.lastKey) return
+        d.lastKey = key
+
+        // A new group made earlier in this drag goes unless the tile is still making it.
+        val keepsTemp = temp != null && (key == d.tempKey)
+        if (temp != null && !keepsTemp) {
+            grid.removeView(temp)
             d.newHeader = null
-            grid.removeView(header)
-            others = others.filter { it !== header }
-            if (target == null) newOrder = rest + d.view
+            d.tempKey = null
         }
-        if (newOrder == null && d.newHeader == null) {
-            newOrder = when {
-                target is GroupHeaderView && target !== d.lastTarget -> {
-                    // Onto a group's header (or an empty group's space): first in that group.
-                    val list = others.toMutableList()
-                    list.remove(d.view)
-                    list.add(list.indexOf(target) + 1, d.view)
-                    list
-                }
-                target != null && target !== d.lastTarget -> {
-                    val list = others.toMutableList()
-                    list.remove(d.view)
-                    val at = list.indexOf(target).let { if (others.indexOf(d.view) < others.indexOf(target)) it + 1 else it }
-                    list.add(at.coerceIn(0, list.size), d.view)
-                    list
-                }
-                // Below the last tiles, or in the empty space beside them in the last row: last in the last group.
-                target == null && others.last() !== d.view && (gy > lastBottom || gy > (rest.maxOfOrNull { it.top } ?: 0)) &&
-                    rest.none { gx >= it.left && gx < it.right && gy >= it.top && gy < it.bottom } -> {
-                    others.filter { it !== d.view } + d.view
-                }
-                else -> null
+        fun newGroupBefore(at: Int): List<View> {
+            val h = createTileView(MetroTile.autoGroup(store.nextId(tiles)))
+            grid.addView(h, grid.childCount - if (grid.footer != null) 1 else 0)
+            d.newHeader = h
+            d.tempKey = key
+            return rest.toMutableList().apply { addAll(at, listOf(h, v)) }
+        }
+        val newOrder: List<View>? = when {
+            keepsTemp -> null
+            target != null -> rest.toMutableList().apply {
+                // Before the tile when coming from below it, after it when coming from above.
+                val from = grid.tiles.indexOf(v)
+                val to = grid.tiles.indexOf(target)
+                add(indexOf(target) + if (from < to) 1 else 0, v)
             }
+            // Onto a name: first in that group.
+            headerHit != null && !headerHit.isAuto -> rest.toMutableList().apply { add(indexOf(headerHit) + 1, v) }
+            // Onto the gap above an automatic group: a new group of its own, there.
+            headerHit != null -> newGroupBefore(rest.indexOf(headerHit))
+            // In a group's empty space: last in that group.
+            areaOf != null -> rest.toMutableList().apply {
+                val i = indexOf(areaOf)
+                var end = i + 1
+                while (end < size && this[end] !is GroupHeaderView) end++
+                add(end, v)
+            }
+            // Well below everything: a new group at the end.
+            else -> newGroupBefore(rest.size)
         }
-        d.lastTarget = target
-        if (newOrder != null && newOrder != others) {
+        if (newOrder != null && newOrder != grid.tiles) {
             grid.setOrder(newOrder)
             tiles = newOrder.map { (it as TileHolder).tile }.toMutableList()
             grid.animateReflow()

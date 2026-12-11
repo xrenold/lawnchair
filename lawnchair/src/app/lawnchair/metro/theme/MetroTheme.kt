@@ -68,9 +68,14 @@ object MetroTheme {
     fun accent(context: Context): Int {
         return when (prefs(context).metroColorMode.get()) {
             MODE_CLASSIC -> classicAccent(context)
-            else -> monet(context, android.R.color.system_accent1_600, CLASSIC_ACCENTS.getValue("cyan"))
+            else -> photoColors(context).firstOrNull()
+                ?: monet(context, android.R.color.system_accent1_600, CLASSIC_ACCENTS.getValue("cyan"))
         }
     }
+
+    /** Colours from Pane's background photo, when one is showing (see [PhotoPalette]). */
+    private fun photoColors(context: Context): IntArray =
+        if (background(context) == BG_BLACK) IntArray(0) else PhotoPalette.colors(context)
 
     /**
      * Base colour of a tile, before opacity. [overrideColor] is a per-tile choice (0 = none),
@@ -108,6 +113,8 @@ object MetroTheme {
     )
 
     private fun tonal(context: Context, key: String): Int {
+        val photo = photoColors(context)
+        if (photo.isNotEmpty()) return photo[(key.hashCode() and 0x7FFFFFFF) % photo.size]
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return accent(context)
         val index = (key.hashCode() and 0x7FFFFFFF) % TONAL_IDS.size
         return context.getColor(TONAL_IDS[index])

@@ -60,8 +60,8 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
     /** Height of the header itself (above any drop space). */
     val bandHeight: Int get() = when {
         isAuto -> if (first) 0 else autoBand
-        name != null -> dp(56f)
-        else -> dp(30f)
+        name != null -> dp(40f)
+        else -> dp(22f)
     }
 
     private val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -110,9 +110,9 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
         val band = bandHeight.toFloat()
         val text = name
         if (text != null) {
-            namePaint.textSize = sp(26f)
+            namePaint.textSize = sp(24f)
             val shown = TextUtils.ellipsize(text.lowercase(), android.text.TextPaint(namePaint), width - dp(16f).toFloat(), TextUtils.TruncateAt.END)
-            canvas.drawText(shown, 0, shown.length, dp(2f).toFloat(), band - dp(14f), namePaint)
+            canvas.drawText(shown, 0, shown.length, dp(2f).toFloat(), band - dp(8f), namePaint)
         } else if (!isAuto) {
             // Unnamed: a short line, enough to see the group starts here and to grab it.
             val y = band / 2f

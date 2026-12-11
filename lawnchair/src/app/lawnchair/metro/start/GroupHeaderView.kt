@@ -61,7 +61,7 @@ class GroupHeaderView(context: Context, override var tile: MetroTile) : View(con
     val bandHeight: Int get() = when {
         isAuto -> if (first) 0 else autoBand
         name != null -> dp(40f)
-        else -> dp(22f)
+        else -> dp(30f)
     }
 
     private val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
